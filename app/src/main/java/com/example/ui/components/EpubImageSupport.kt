@@ -1,0 +1,281 @@
+package com.example.ui.components
+
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Memory-safe LRU bitmap cache + fast bounds reader for extracted EPUB chapter illustrations.
+ */
+object EpubImageCache {
+  private val maxCacheKb: Int = run {
+    val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt().coerceAtLeast(16 * 1024)
+    (maxMemoryKb / 8).coerceIn(8 * 1024, 48 * 1024)
+  }
+
+  private val bitmapCache = object : LruCache<String, ImageBitmap>(maxCacheKb) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int {
+      val bytes = value.width.toLong() * value.height.toLong() * 4L
+      return (bytes / 1024L).toInt().coerceAtLeast(1)
+    }
+  }
+  private val aspectRatioCache = ConcurrentHashMap<String, Float>()
+
+  fun getCached(path: String): ImageBitmap? = bitmapCache.get(path)
+
+  /**
+   * Reads width / height ratio using BitmapFactory.inJustDecodeBounds = true without allocating pixels.
+   */
+  fun readAspectRatio(path: String): Float {
+    aspectRatioCache[path]?.let { return it }
+    val file = File(path)
+    if (!file.exists()) return 1.35f
+    return try {
+      val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(file.absolutePath, opts)
+      val ratio = if (opts.outWidth > 0 && opts.outHeight > 0) {
+        (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.35f, 3.2f)
+      } else {
+        1.35f
+      }
+      aspectRatioCache[path] = ratio
+      ratio
+    } catch (_: Throwable) {
+      1.35f
+    }
+  }
+
+  /**
+   * Decodes an EPUB illustration or comic page safely downsampled to [maxDimPx] with automatic
+   * OOM recovery so 200 MB+ high-resolution comic EPUBs never crash while scrolling.
+   */
+  fun decodeBitmap(path: String, maxDimPx: Int = 1440): ImageBitmap? {
+    bitmapCache.get(path)?.let { return it }
+    val file = File(path)
+    if (!file.exists()) return null
+    return try {
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(file.absolutePath, bounds)
+      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+      aspectRatioCache[path] = (bounds.outWidth.toFloat() / bounds.outHeight.toFloat()).coerceIn(0.35f, 3.2f)
+
+      var sampleSize = 1
+      while (bounds.outWidth / sampleSize > maxDimPx ||
+        bounds.outHeight / sampleSize > maxDimPx
+      ) {
+        sampleSize *= 2
+      }
+      val bmp = try {
+        BitmapFactory.decodeFile(
+          file.absolutePath,
+          BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+          }
+        )
+      } catch (_: OutOfMemoryError) {
+        bitmapCache.evictAll()
+        BitmapFactory.decodeFile(
+          file.absolutePath,
+          BitmapFactory.Options().apply {
+            inSampleSize = sampleSize * 2
+            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+          }
+        )
+      } ?: return null
+      val imageBitmap = bmp.asImageBitmap()
+      bitmapCache.put(path, imageBitmap)
+      imageBitmap
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  fun evict(path: String) {
+    bitmapCache.remove(path)
+    aspectRatioCache.remove(path)
+  }
+
+  fun clearAll() {
+    bitmapCache.evictAll()
+    aspectRatioCache.clear()
+  }
+}
+
+private sealed interface EpubImageLoadState {
+  data object Loading : EpubImageLoadState
+  data class Loaded(val bitmap: ImageBitmap) : EpubImageLoadState
+  data object Missing : EpubImageLoadState
+}
+
+/**
+ * Renders an extracted EPUB chapter illustration cleanly inside both SCROLL and paged reading modes.
+ */
+@Composable
+fun EpubInlineImage(
+  imagePath: String,
+  altText: String,
+  textColor: Color,
+  isDarkTheme: Boolean,
+  maxHeightDp: Dp = 420.dp,
+  modifier: Modifier = Modifier
+) {
+  val cached = EpubImageCache.getCached(imagePath)
+  val loadState by produceState<EpubImageLoadState>(
+    initialValue = if (cached != null) EpubImageLoadState.Loaded(cached) else EpubImageLoadState.Loading,
+    key1 = imagePath
+  ) {
+    if (cached != null) {
+      value = EpubImageLoadState.Loaded(cached)
+    } else {
+      val decoded = withContext(Dispatchers.IO) {
+        EpubImageCache.decodeBitmap(imagePath)
+      }
+      value = if (decoded != null) EpubImageLoadState.Loaded(decoded) else EpubImageLoadState.Missing
+    }
+  }
+
+  val borderColor = textColor.copy(alpha = if (isDarkTheme) 0.16f else 0.12f)
+  val cardBg = textColor.copy(alpha = if (isDarkTheme) 0.06f else 0.04f)
+  val meaningfulAlt = altText.takeIf {
+    it.isNotBlank() &&
+      !it.equals("image", ignoreCase = true) &&
+      !it.equals("cover", ignoreCase = true) &&
+      !it.equals("img", ignoreCase = true)
+  }
+
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .padding(vertical = 8.dp)
+      .testTag("epub_inline_image"),
+    horizontalAlignment = Alignment.CenterHorizontally
+  ) {
+    when (val state = loadState) {
+      is EpubImageLoadState.Loaded -> {
+        val ratio = (state.bitmap.width.toFloat() / state.bitmap.height.coerceAtLeast(1).toFloat())
+          .coerceIn(0.35f, 3.2f)
+        Surface(
+          color = cardBg,
+          shape = RoundedCornerShape(12.dp),
+          border = BorderStroke(1.dp, borderColor),
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          Image(
+            bitmap = state.bitmap,
+            contentDescription = meaningfulAlt ?: "书籍插图",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(max = maxHeightDp)
+              .aspectRatio(ratio, matchHeightConstraintsFirst = false)
+              .clip(RoundedCornerShape(12.dp))
+          )
+        }
+      }
+
+      EpubImageLoadState.Loading -> {
+        Surface(
+          color = cardBg,
+          shape = RoundedCornerShape(12.dp),
+          border = BorderStroke(1.dp, borderColor),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(minOf(160.dp, maxHeightDp))
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Default.Image,
+              contentDescription = "插图加载中",
+              tint = textColor.copy(alpha = 0.35f),
+              modifier = Modifier.size(32.dp)
+            )
+          }
+        }
+      }
+
+      EpubImageLoadState.Missing -> {
+        Surface(
+          color = cardBg,
+          shape = RoundedCornerShape(12.dp),
+          border = BorderStroke(1.dp, borderColor),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 16.dp, horizontal = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+          ) {
+            Icon(
+              imageVector = Icons.Default.BrokenImage,
+              contentDescription = "插图无法显示",
+              tint = textColor.copy(alpha = 0.45f),
+              modifier = Modifier.size(26.dp)
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+              text = meaningfulAlt ?: "插图文件缺失，重新导入 EPUB 可恢复显示",
+              fontSize = 12.sp,
+              color = textColor.copy(alpha = 0.55f),
+              textAlign = TextAlign.Center
+            )
+          }
+        }
+      }
+    }
+
+    if (meaningfulAlt != null && loadState is EpubImageLoadState.Loaded) {
+      Spacer(modifier = Modifier.height(4.dp))
+      Text(
+        text = meaningfulAlt,
+        fontSize = 11.sp,
+        color = textColor.copy(alpha = 0.58f),
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(horizontal = 12.dp)
+      )
+    }
+  }
+}

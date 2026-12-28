@@ -1,0 +1,6 @@
+{
+  "name": "ReaderLife",
+  "description": "A refined reading app with dialogue-aware highlighting, customizable typography, and rich reading statistics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
