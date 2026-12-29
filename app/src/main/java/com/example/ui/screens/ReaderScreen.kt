@@ -157,6 +157,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.BookEntity
 import com.example.data.BookmarkEntity
 import com.example.data.ChapterEntity
+import com.example.data.ChapterSummary
 import com.example.data.HighlightEntity
 import com.example.preferences.ChineseConversionMode
 import com.example.preferences.CustomFontEntry
@@ -220,7 +221,10 @@ fun ReaderScreen(
   modifier: Modifier = Modifier
 ) {
   val chapter by viewModel.activeChapter.collectAsState()
+  val prevChapterState by viewModel.previousChapter.collectAsState()
+  val nextChapterState by viewModel.nextChapter.collectAsState()
   val chapters by viewModel.activeBookChapters.collectAsState()
+  val comicChapters by viewModel.activeComicChapters.collectAsState()
   val bookmarks by viewModel.activeBookmarks.collectAsState()
   val highlights by viewModel.activeHighlights.collectAsState()
   val settings by viewModel.readerSettings.collectAsState()
@@ -583,7 +587,7 @@ fun ReaderScreen(
     if (isComicBook) {
       ComicReaderView(
         book = book,
-        chapters = chapters,
+        chapters = comicChapters,
         settings = settings,
         isCurrentBookmarked = isCurrentBookmarked,
         restoreRequest = scrollRestore,
@@ -851,8 +855,8 @@ fun ReaderScreen(
         )
       } else {
         val activeChapIdx = loadedChapter.chapterIndex
-        val prevChapter = chapters.getOrNull(activeChapIdx - 1)
-        val nextChapter = chapters.getOrNull(activeChapIdx + 1)
+        val prevChapter = prevChapterState?.takeIf { it.chapterIndex == activeChapIdx - 1 }
+        val nextChapter = nextChapterState?.takeIf { it.chapterIndex == activeChapIdx + 1 }
 
         val prevChapterHighlights = remember(highlights, activeChapIdx) {
           highlights.filter { it.chapterIndex == activeChapIdx - 1 }
@@ -2913,7 +2917,7 @@ internal fun enrichPlainTextTocLinks(
   rawContent: String,
   currentChapterTitle: String,
   currentChapterIndex: Int,
-  allChapters: List<ChapterEntity>
+  allChapters: List<ChapterSummary>
 ): String {
   if (rawContent.isBlank() || allChapters.size < 2) return rawContent
   if (ChapterContentEngine.hasLinkBlocks(rawContent)) return rawContent
@@ -3019,7 +3023,7 @@ internal fun buildStyledBlocks(
   settings: ReaderSettings,
   currentChapterTitle: String = "",
   currentChapterIndex: Int = -1,
-  allChapters: List<ChapterEntity> = emptyList(),
+  allChapters: List<ChapterSummary> = emptyList(),
   chapterHighlights: List<HighlightEntity> = emptyList()
 ): List<StyledReaderBlock> {
   val enrichedContent = enrichPlainTextTocLinks(
@@ -3092,7 +3096,7 @@ internal fun buildStyledBlocks(
 
 @Composable
 fun TocBottomSheetContent(
-  chapters: List<ChapterEntity>,
+  chapters: List<ChapterSummary>,
   currentChapterIndex: Int,
   bookmarks: List<BookmarkEntity>,
   onSelectChapter: (Int) -> Unit,

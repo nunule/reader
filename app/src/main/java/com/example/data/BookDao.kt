@@ -40,6 +40,25 @@ interface BookDao {
   @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC")
   suspend fun getChaptersForBookOnce(bookId: Long): List<ChapterEntity>
 
+  @Query(
+    """
+    SELECT id, bookId, chapterIndex, title, characterCount
+    FROM chapters
+    WHERE bookId = :bookId
+    ORDER BY chapterIndex ASC
+    """
+  )
+  fun getChapterSummariesForBook(bookId: Long): Flow<List<ChapterSummary>>
+
+  @Query(
+    """
+    SELECT * FROM chapters
+    WHERE bookId = :bookId AND chapterIndex BETWEEN :startIndex AND :endIndex
+    ORDER BY chapterIndex ASC
+    """
+  )
+  suspend fun getChaptersInRange(bookId: Long, startIndex: Int, endIndex: Int): List<ChapterEntity>
+
   @Query("SELECT * FROM chapters WHERE bookId = :bookId AND chapterIndex = :index LIMIT 1")
   suspend fun getChapter(bookId: Long, index: Int): ChapterEntity?
 
