@@ -46,7 +46,6 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -769,10 +768,9 @@ fun SettingsScreen(
 
   // Character Shortcut Mode Dialog
   if (showCharacterShortcutDialog) {
-    AlertDialog(
+    ReaderAlertDialog(
       onDismissRequest = { showCharacterShortcutDialog = false },
-      shape = RoundedCornerShape(20.dp),
-      containerColor = MaterialTheme.colorScheme.surface,
+      appleShape = RoundedCornerShape(20.dp),
       title = { Text("键盘字符快捷键模式", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading()) },
       text = {
         ScrollableDialogContent(
