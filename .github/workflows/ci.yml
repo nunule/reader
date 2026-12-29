@@ -34,6 +34,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
 
+      - name: Cache Robolectric SDK jars
+        uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-
+
       - name: Ensure Gradle wrapper is executable
         run: chmod +x ./gradlew
 
@@ -61,7 +69,10 @@ jobs:
           fi
 
       - name: Run unit tests and assemble debug APK
-        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+        run: |
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon \
+            -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2 \
+            -Drobolectric.dependency.repo.id=google-maven-central
 
       - name: Upload unit test report on failure
         if: failure()
