@@ -106,6 +106,7 @@ import com.example.preferences.PageTurnMode
 import com.example.preferences.ReaderTheme
 import com.example.preferences.SYSTEM_FONT_ID
 import com.example.ui.components.PinSetupDialog
+import com.example.ui.components.PinVerifyDialog
 import com.example.ui.components.UiStyleSelectorSection
 import com.example.ui.components.canUseSystemBiometrics
 import com.example.ui.theme.BrandCoral
@@ -138,6 +139,7 @@ fun SettingsScreen(
   var showFontDialog by remember { mutableStateOf(false) }
   var showPageTurnDialog by remember { mutableStateOf(false) }
   var showPinSetupDialog by remember { mutableStateOf(false) }
+  var showDisablePinDialog by remember { mutableStateOf(false) }
   var isChangingExistingPin by remember { mutableStateOf(false) }
 
   // Zero-permission SAF font picker
@@ -637,7 +639,7 @@ fun SettingsScreen(
                 isChangingExistingPin = false
                 showPinSetupDialog = true
               } else {
-                viewModel.disablePrivacyLock()
+                showDisablePinDialog = true
               }
             }
           )
@@ -678,15 +680,29 @@ fun SettingsScreen(
     PinSetupDialog(
       title = if (isChangingExistingPin) "修改隐私密码" else "设置应用隐私密码",
       requireOldPin = isChangingExistingPin && lockConfig.hasPinConfigured,
-      onVerifyOldPin = { viewModel.verifyPrivacyPin(it) },
+      onVerifyOldPin = { viewModel.verifyPrivacyPinAsync(it).isSuccess },
+      onVerifyOldPinResult = { viewModel.verifyPrivacyPinAsync(it) },
+      lockoutUntilMillis = lockConfig.lockoutUntilMillis,
       onDismiss = { showPinSetupDialog = false },
       onConfirmNewPin = { newPin ->
-        viewModel.setPrivacyPinAndEnable(
+        viewModel.setPrivacyPinAndEnableAsync(
           newPin = newPin,
           enableBiometric = biometricsSupported
         )
         showPinSetupDialog = false
       }
+    )
+  }
+
+  if (showDisablePinDialog) {
+    PinVerifyDialog(
+      title = "验证密码以关闭隐私锁",
+      description = "请输入当前隐私密码以确认关闭应用隐私锁。",
+      confirmLabel = "确认关闭",
+      onVerifyPinResult = { pin -> viewModel.disablePrivacyLockAsync(pin) },
+      lockoutUntilMillis = lockConfig.lockoutUntilMillis,
+      onDismiss = { showDisablePinDialog = false },
+      onVerified = { showDisablePinDialog = false }
     )
   }
 
