@@ -284,7 +284,7 @@ private fun BookCoverContent(
         }
         Text(
           text = formatLabel,
-          color = Color.White.copy(alpha = 0.56f),
+          color = Color.White.copy(alpha = 0.85f),
           fontSize = if (isCompact) 7.sp else 8.sp,
           fontWeight = FontWeight.SemiBold,
           letterSpacing = 1.2.sp,
@@ -313,7 +313,7 @@ private fun BookCoverContent(
 
         Text(
           text = author,
-          color = Color.White.copy(alpha = 0.72f),
+          color = Color.White.copy(alpha = 0.85f),
           fontSize = if (isCompact) 7.5.sp else 9.5.sp,
           fontFamily = PlusJakartaSansFontFamily,
           fontWeight = FontWeight.Normal,

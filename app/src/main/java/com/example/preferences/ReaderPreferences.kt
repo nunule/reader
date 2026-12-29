@@ -83,7 +83,25 @@ enum class ReaderTheme(
   BAMBOO("竹青护眼", BambooEyeCare, BambooEyeCareText, false, false),
   LIGHT("象牙素白", PaperLight, PaperLightText, false, false),
   DARK("深邃暗夜", MidnightDark, MidnightDarkText, true, false),
-  WATERMARK("自定义水印", ParchmentEyeCare, ParchmentEyeCareText, false, true)
+  WATERMARK("自定义水印", ParchmentEyeCare, ParchmentEyeCareText, false, true);
+
+  /** WCAG 2.2 AA (>=4.5:1) muted text color on this reading paper. */
+  val mutedTextColor: Color
+    get() = textColor.copy(alpha = MUTED_TEXT_ALPHA)
+
+  /** WCAG 2.2 AA (>=3.0:1) muted icon color on this reading paper. */
+  val mutedIconColor: Color
+    get() = textColor.copy(alpha = MUTED_ICON_ALPHA)
+
+  /** WCAG 2.2 AA (>=3.0:1) progress/divider track color on this reading paper. */
+  val trackColor: Color
+    get() = textColor.copy(alpha = TRACK_ALPHA)
+
+  companion object {
+    const val MUTED_TEXT_ALPHA: Float = 0.70f
+    const val MUTED_ICON_ALPHA: Float = 0.55f
+    const val TRACK_ALPHA: Float = 0.52f
+  }
 }
 
 data class CustomFontEntry(
