@@ -238,7 +238,7 @@ fun SettingsScreen(
       // 1. Profile Header Card (Adapts between Apple Editorial & Pixel Material You Hero)
       val profileCardBg = if (pixelStyle) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
       val profileTitleColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-      val profileSubColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+      val profileSubColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
 
       Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1278,7 +1278,7 @@ fun ModernSettingsSwitchRow(
       checkedTrackColor = MaterialTheme.colorScheme.primary,
       uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
       uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-      uncheckedBorderColor = Color.Transparent
+      uncheckedBorderColor = MaterialTheme.colorScheme.outline
     ),
     switchTestTag = switchTestTag
   )
@@ -1336,7 +1336,7 @@ fun ModernSettingsClickableRow(
     Icon(
       Icons.Default.ChevronRight,
       contentDescription = null,
-      tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+      tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
       modifier = Modifier.size(18.dp)
     )
   }

@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -78,6 +79,7 @@ fun ReaderSearchSheetContent(
 
   val accent = MaterialTheme.colorScheme.primary
   val hairline = MaterialTheme.colorScheme.outlineVariant
+  val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
   Column(
     modifier = modifier
@@ -135,7 +137,7 @@ fun ReaderSearchSheetContent(
       shape = CircleShape,
       colors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = accent,
-        unfocusedBorderColor = hairline,
+        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
         focusedContainerColor = MaterialTheme.colorScheme.surface,
         unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
       ),
@@ -208,16 +210,16 @@ fun ReaderSearchSheetContent(
             items = results,
             key = { idx, hit -> "${hit.chapterIndex}_${hit.charOffset}_$idx" }
           ) { idx, hit ->
-            val highlightedSnippet = remember(hit.snippet, hit.matchStartInSnippet, hit.matchLength, accent) {
+            val highlightedSnippet = remember(hit.snippet, hit.matchStartInSnippet, hit.matchLength, accent, isDark) {
               buildAnnotatedString {
                 val start = hit.matchStartInSnippet.coerceIn(0, hit.snippet.length)
                 val end = (start + hit.matchLength).coerceIn(start, hit.snippet.length)
                 append(hit.snippet.substring(0, start))
                 withStyle(
                   SpanStyle(
-                    color = accent,
+                    color = if (isDark) Color(0xFFFEF08A) else accent,
                     fontWeight = FontWeight.Bold,
-                    background = Color(0xFFFDE68A).copy(alpha = 0.55f)
+                    background = if (isDark) Color(0xFF4A3808) else Color(0xFFFDE68A).copy(alpha = 0.55f)
                   )
                 ) {
                   append(hit.snippet.substring(start, end))
