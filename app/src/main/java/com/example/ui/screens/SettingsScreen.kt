@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -56,6 +57,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import com.example.ui.components.AccessibleSwitchRow
 import com.example.ui.components.EditableRangeSlider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -236,7 +238,7 @@ fun SettingsScreen(
       // 1. Profile Header Card (Adapts between Apple Editorial & Pixel Material You Hero)
       val profileCardBg = if (pixelStyle) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
       val profileTitleColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-      val profileSubColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+      val profileSubColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
 
       Card(
         modifier = Modifier.fillMaxWidth(),
@@ -646,6 +648,7 @@ fun SettingsScreen(
               title = "指纹 / 面容快捷解锁",
               subtitle = if (biometricsSupported) "唤起系统生物识别自动解锁" else "当前设备未检测到可用生物识别，将使用 PIN 解锁",
               checked = lockConfig.biometricEnabled && biometricsSupported,
+              enabled = biometricsSupported,
               switchTestTag = "privacy_biometric_switch",
               onCheckedChange = { enabled ->
                 if (biometricsSupported) {
@@ -1259,33 +1262,26 @@ fun ModernSettingsSwitchRow(
   subtitle: String,
   checked: Boolean,
   onCheckedChange: (Boolean) -> Unit,
+  enabled: Boolean = true,
   switchTestTag: String? = null
 ) {
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .padding(horizontal = 16.dp, vertical = 13.dp),
-    verticalAlignment = Alignment.CenterVertically
-  ) {
-    SettingsBadgeIcon(icon = icon)
-    Spacer(modifier = Modifier.width(12.dp))
-    Column(modifier = Modifier.weight(1f)) {
-      Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-      Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    Switch(
-      checked = checked,
-      onCheckedChange = onCheckedChange,
-      modifier = if (switchTestTag != null) Modifier.testTag(switchTestTag) else Modifier,
-      colors = SwitchDefaults.colors(
-        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-        checkedTrackColor = MaterialTheme.colorScheme.primary,
-        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-        uncheckedBorderColor = Color.Transparent
-      )
-    )
-  }
+  AccessibleSwitchRow(
+    title = title,
+    subtitle = subtitle,
+    checked = checked,
+    onCheckedChange = onCheckedChange,
+    enabled = enabled,
+    leadingContent = { SettingsBadgeIcon(icon = icon) },
+    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
+    colors = SwitchDefaults.colors(
+      checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+      checkedTrackColor = MaterialTheme.colorScheme.primary,
+      uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+      uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+      uncheckedBorderColor = MaterialTheme.colorScheme.outline
+    ),
+    switchTestTag = switchTestTag
+  )
 }
 
 @Composable
@@ -1340,7 +1336,7 @@ fun ModernSettingsClickableRow(
     Icon(
       Icons.Default.ChevronRight,
       contentDescription = null,
-      tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+      tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
       modifier = Modifier.size(18.dp)
     )
   }

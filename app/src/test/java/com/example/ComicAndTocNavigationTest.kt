@@ -15,6 +15,7 @@ import com.example.backup.RestoreMode
 import com.example.data.AppDatabase
 import com.example.data.BookEntity
 import com.example.data.ChapterEntity
+import com.example.data.toSummary
 import com.example.data.DatabaseMigrations
 import com.example.parser.EpubParser
 import com.example.preferences.ComicReadingMode
@@ -259,7 +260,7 @@ class ComicAndTocNavigationTest {
       rawContent = allChapters[0].content,
       currentChapterTitle = allChapters[0].title,
       currentChapterIndex = allChapters[0].chapterIndex,
-      allChapters = allChapters
+      allChapters = allChapters.map { it.toSummary() }
     )
     val enrichedBlocks = ChapterContentEngine.parseBlocks(enrichedContent, indentChars = 0)
     val links = enrichedBlocks.filterIsInstance<ReaderContentBlock.LinkBlock>()

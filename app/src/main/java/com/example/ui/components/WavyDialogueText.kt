@@ -12,19 +12,31 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import com.example.preferences.ReaderSettings
+import com.example.preferences.ReaderTheme
 import com.example.reader.engine.DialogueEngine
 import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+
+internal enum class DialogueStrokePattern {
+  SOLID,
+  DASHED,
+  DOTTED,
+  DOUBLE_WAVE
+}
 
 internal data class DialogueLineSegment(
   val left: Float,
@@ -32,8 +44,54 @@ internal data class DialogueLineSegment(
   val top: Float,
   val bottom: Float,
   val color: Color,
-  val seed: Int
+  val seed: Int,
+  val strokePattern: DialogueStrokePattern = DialogueStrokePattern.SOLID
 )
+
+private val TRAILING_NUMBER_REGEX = Regex("(\\d+)$")
+
+/**
+ * Maps a speaker index or rule name to a deterministic non-color stroke pattern
+ * so dialogue speakers remain distinguishable without relying on color alone.
+ */
+internal fun resolveDialogueStrokePattern(speakerKey: String?): DialogueStrokePattern {
+  val normalized = speakerKey?.trim().orEmpty()
+  if (normalized.isEmpty()) return DialogueStrokePattern.SOLID
+  val patterns = DialogueStrokePattern.entries
+  val trailingNumber = TRAILING_NUMBER_REGEX.find(normalized)?.groupValues?.get(1)?.toIntOrNull()
+  val index = if (trailingNumber != null && trailingNumber > 0) {
+    (trailingNumber - 1) % patterns.size
+  } else {
+    (normalized.hashCode() and 0x7fffffff) % patterns.size
+  }
+  return patterns[index]
+}
+
+/**
+ * Builds a concise accessibility state description listing distinct speakers present
+ * in [text], or uses an explicit [speakerSemanticLabel] when provided.
+ */
+internal fun buildSpeakerStateDescription(
+  text: AnnotatedString,
+  speakerSemanticLabel: String? = null
+): String? {
+  val explicit = speakerSemanticLabel?.trim()
+  if (!explicit.isNullOrEmpty()) return explicit
+  if (text.isEmpty()) return null
+  val speakers = text.getStringAnnotations(
+    tag = DialogueEngine.DIALOGUE_SPEAKER_ANNOTATION_TAG,
+    start = 0,
+    end = text.length
+  ).map { it.item.trim() }
+    .filter { it.isNotEmpty() }
+    .distinct()
+  if (speakers.isEmpty()) return null
+  return if (speakers.size == 1) {
+    "Dialogue: ${speakers.first()}"
+  } else {
+    "Dialogue speakers: ${speakers.joinToString(", ")}"
+  }
+}
 
 internal data class WavyRibbonGeometry(
   val topPoints: List<Offset>,
@@ -126,6 +184,12 @@ internal fun extractDialogueLineSegments(
   )
   if (annotations.isEmpty()) return emptyList()
 
+  val speakerAnnotations = text.getStringAnnotations(
+    tag = DialogueEngine.DIALOGUE_SPEAKER_ANNOTATION_TAG,
+    start = 0,
+    end = text.length
+  )
+
   val segments = mutableListOf<DialogueLineSegment>()
   val maxOffset = text.length - 1
 
@@ -134,6 +198,9 @@ internal fun extractDialogueLineSegments(
     val spanEndExclusive = ann.end.coerceIn(spanStart + 1, text.length)
     val spanLastChar = (spanEndExclusive - 1).coerceIn(spanStart, maxOffset)
     val color = ReaderSettings.parseColorSafe(ann.item)
+    val speakerKey = speakerAnnotations.firstOrNull { it.start == ann.start && it.end == ann.end }?.item
+      ?: speakerAnnotations.firstOrNull { it.start < ann.end && it.end > ann.start }?.item
+    val strokePattern = resolveDialogueStrokePattern(speakerKey)
 
     val firstLine = layout.getLineForOffset(spanStart)
     val lastLine = layout.getLineForOffset(spanLastChar)
@@ -161,7 +228,8 @@ internal fun extractDialogueLineSegments(
           top = layout.getLineTop(line),
           bottom = layout.getLineBottom(line),
           color = color,
-          seed = annIdx * 31 + line * 17 + segStart
+          seed = annIdx * 31 + line * 17 + segStart,
+          strokePattern = strokePattern
         )
       )
     }
@@ -255,16 +323,84 @@ private fun DrawScope.drawWavyCrayonSegment(
       }
       lineTo(wavePts.last().x, wavePts.last().y)
     }
+    val strokeWidth = ((segment.bottom - segment.top) * 0.15f).coerceIn(2.0f * density, 4.2f * density)
     val strokeAlpha = if (isDarkTheme) 0.24f else 0.20f
-    drawPath(
-      path = wavePath,
-      color = segment.color.copy(alpha = strokeAlpha),
-      style = Stroke(
-        width = ((segment.bottom - segment.top) * 0.15f).coerceIn(2.0f * density, 4.2f * density),
-        cap = StrokeCap.Round,
-        join = StrokeJoin.Round
-      )
-    )
+    when (segment.strokePattern) {
+      DialogueStrokePattern.SOLID -> {
+        drawPath(
+          path = wavePath,
+          color = segment.color.copy(alpha = strokeAlpha),
+          style = Stroke(
+            width = strokeWidth,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+          )
+        )
+      }
+      DialogueStrokePattern.DASHED -> {
+        drawPath(
+          path = wavePath,
+          color = segment.color.copy(alpha = strokeAlpha),
+          style = Stroke(
+            width = strokeWidth,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+            pathEffect = PathEffect.dashPathEffect(
+              intervals = floatArrayOf(8f * density, 5f * density),
+              phase = 0f
+            )
+          )
+        )
+      }
+      DialogueStrokePattern.DOTTED -> {
+        drawPath(
+          path = wavePath,
+          color = segment.color.copy(alpha = strokeAlpha),
+          style = Stroke(
+            width = strokeWidth,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+            pathEffect = PathEffect.dashPathEffect(
+              intervals = floatArrayOf(2f * density, 5f * density),
+              phase = 0f
+            )
+          )
+        )
+      }
+      DialogueStrokePattern.DOUBLE_WAVE -> {
+        val thinWidth = (strokeWidth * 0.65f).coerceAtLeast(1.4f * density)
+        val offsetPx = (strokeWidth * 0.85f).coerceAtLeast(2.0f * density)
+        val upperWavePath = Path().apply {
+          moveTo(wavePts.first().x, wavePts.first().y - offsetPx)
+          for (i in 1 until wavePts.size) {
+            val prev = wavePts[i - 1]
+            val curr = wavePts[i]
+            val midX = (prev.x + curr.x) * 0.5f
+            val midY = (prev.y + curr.y) * 0.5f - offsetPx
+            quadraticTo(prev.x, prev.y - offsetPx, midX, midY)
+          }
+          lineTo(wavePts.last().x, wavePts.last().y - offsetPx)
+        }
+        drawPath(
+          path = wavePath,
+          color = segment.color.copy(alpha = strokeAlpha),
+          style = Stroke(
+            width = thinWidth,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+          )
+        )
+        drawPath(
+          path = upperWavePath,
+          color = segment.color.copy(alpha = strokeAlpha * 0.9f),
+          style = Stroke(
+            width = thinWidth,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+          )
+        )
+      }
+    }
   }
 }
 
@@ -288,9 +424,10 @@ internal fun computeOpticalWeightStyle(
   return when {
     clamped < 380 -> {
       val t = (clamped - 100f) / 280f
+      val minAlpha = ReaderTheme.MUTED_TEXT_ALPHA
       OpticalWeightSpec(
         strokeWidthPx = 0f,
-        alphaFactor = (0.64f + t * 0.36f).coerceIn(0.64f, 1.0f)
+        alphaFactor = (minAlpha + t * (1f - minAlpha)).coerceIn(minAlpha, 1.0f)
       )
     }
     clamped <= 450 -> {
@@ -315,7 +452,8 @@ fun WavyDialogueText(
   text: AnnotatedString,
   style: TextStyle,
   isDarkTheme: Boolean,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  speakerSemanticLabel: String? = null
 ) {
   var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
   val density = androidx.compose.ui.platform.LocalDensity.current
@@ -333,6 +471,10 @@ fun WavyDialogueText(
     } else {
       style
     }
+  }
+
+  val speakerStateDescription = remember(text, speakerSemanticLabel) {
+    buildSpeakerStateDescription(text, speakerSemanticLabel)
   }
 
   androidx.compose.foundation.layout.Box(
@@ -357,14 +499,21 @@ fun WavyDialogueText(
       Text(
         text = text,
         style = strokeStyle,
-        modifier = Modifier
+        modifier = Modifier.clearAndSetSemantics {}
       )
+    }
+    val fillModifier = if (speakerStateDescription != null) {
+      Modifier.semantics {
+        stateDescription = speakerStateDescription
+      }
+    } else {
+      Modifier
     }
     Text(
       text = text,
       style = fillStyle,
       onTextLayout = { textLayoutResult = it },
-      modifier = Modifier
+      modifier = fillModifier
     )
   }
 }

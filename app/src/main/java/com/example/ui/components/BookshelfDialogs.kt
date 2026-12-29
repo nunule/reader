@@ -51,7 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.BookEntity
+import com.example.data.BookSummary
 import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.viewmodel.ShelfGroupKeys
 
@@ -259,7 +259,7 @@ fun ShelfGroupManagerDialog(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditBookMetadataDialog(
-  book: BookEntity,
+  book: BookSummary,
   availableGroups: List<String>,
   onDismiss: () -> Unit,
   onSave: (title: String, author: String, category: String) -> Unit

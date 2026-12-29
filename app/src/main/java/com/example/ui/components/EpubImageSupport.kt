@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.preferences.ReaderTheme
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -196,7 +197,9 @@ fun EpubInlineImage(
   textColor: Color,
   isDarkTheme: Boolean,
   maxHeightDp: Dp = 420.dp,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  mutedTextColor: Color = textColor.copy(alpha = ReaderTheme.MUTED_TEXT_ALPHA),
+  mutedIconColor: Color = textColor.copy(alpha = ReaderTheme.MUTED_ICON_ALPHA)
 ) {
   val cached = EpubImageCache.getCached(imagePath)
   val loadState by produceState<EpubImageLoadState>(
@@ -265,7 +268,7 @@ fun EpubInlineImage(
             Icon(
               imageVector = Icons.Default.Image,
               contentDescription = "插图加载中",
-              tint = textColor.copy(alpha = 0.35f),
+              tint = mutedIconColor,
               modifier = Modifier.size(32.dp)
             )
           }
@@ -291,14 +294,14 @@ fun EpubInlineImage(
             Icon(
               imageVector = Icons.Default.BrokenImage,
               contentDescription = "插图无法显示",
-              tint = textColor.copy(alpha = 0.45f),
+              tint = mutedIconColor,
               modifier = Modifier.size(26.dp)
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
               text = meaningfulAlt ?: "插图文件缺失，重新导入 EPUB 可恢复显示",
               fontSize = 12.sp,
-              color = textColor.copy(alpha = 0.55f),
+              color = mutedTextColor,
               textAlign = TextAlign.Center
             )
           }
@@ -311,7 +314,7 @@ fun EpubInlineImage(
       Text(
         text = meaningfulAlt,
         fontSize = 11.sp,
-        color = textColor.copy(alpha = 0.58f),
+        color = mutedTextColor,
         textAlign = TextAlign.Center,
         modifier = Modifier.padding(horizontal = 12.dp)
       )
