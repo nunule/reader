@@ -237,10 +237,30 @@ internal fun extractDialogueLineSegments(
   return segments
 }
 
-private fun DrawScope.drawWavyCrayonSegment(
+internal data class CachedWavySegmentDrawData(
+  val fillPath: Path,
+  val fillBrush: Brush,
+  val wavePath: Path?,
+  val strokeColor: Color,
+  val strokeStyle: Stroke,
+  val secondaryWavePath: Path? = null,
+  val secondaryStrokeColor: Color = Color.Unspecified,
+  val baseAlpha: Float,
+  val strokeAlpha: Float,
+  val strokeWidth: Float,
+  val strokePattern: DialogueStrokePattern
+)
+
+/**
+ * Pure builder that converts a [DialogueLineSegment] into prebuilt [Path], [Brush], and [Stroke]
+ * draw objects so [WavyDialogueText] can reuse them across draw frames without per-frame
+ * trigonometry or allocations.
+ */
+internal fun buildWavySegmentDrawData(
   segment: DialogueLineSegment,
+  density: Float,
   isDarkTheme: Boolean
-) {
+): CachedWavySegmentDrawData? {
   val geom = buildWavyRibbonGeometry(
     left = segment.left,
     right = segment.right,
@@ -251,7 +271,7 @@ private fun DrawScope.drawWavyCrayonSegment(
   )
   val topPts = geom.topPoints
   val botPts = geom.bottomPoints
-  if (topPts.size < 2 || botPts.size < 2) return
+  if (topPts.size < 2 || botPts.size < 2) return null
 
   // Build closed organic wavy brush polygon using smooth quadratic midpoints
   val fillPath = Path().apply {
@@ -294,112 +314,168 @@ private fun DrawScope.drawWavyCrayonSegment(
   val minX = topPts.first().x - 3f * density
   val maxX = topPts.last().x + 3f * density
 
+  val fillBrush = Brush.horizontalGradient(
+    colorStops = arrayOf(
+      0.0f to segment.color.copy(alpha = tipAlpha),
+      0.08f to segment.color.copy(alpha = baseAlpha),
+      0.92f to segment.color.copy(alpha = baseAlpha),
+      1.0f to segment.color.copy(alpha = tipAlpha)
+    ),
+    startX = minX,
+    endX = maxX
+  )
+
+  val wavePts = geom.centerWavePoints
+  val strokeWidth = ((segment.bottom - segment.top) * 0.15f).coerceIn(2.0f * density, 4.2f * density)
+  val strokeAlpha = if (isDarkTheme) 0.24f else 0.20f
+  val strokeColor = segment.color.copy(alpha = strokeAlpha)
+
+  if (wavePts.size < 2) {
+    return CachedWavySegmentDrawData(
+      fillPath = fillPath,
+      fillBrush = fillBrush,
+      wavePath = null,
+      strokeColor = strokeColor,
+      strokeStyle = Stroke(
+        width = strokeWidth,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round
+      ),
+      baseAlpha = baseAlpha,
+      strokeAlpha = strokeAlpha,
+      strokeWidth = strokeWidth,
+      strokePattern = segment.strokePattern
+    )
+  }
+
+  val wavePath = Path().apply {
+    moveTo(wavePts.first().x, wavePts.first().y)
+    for (i in 1 until wavePts.size) {
+      val prev = wavePts[i - 1]
+      val curr = wavePts[i]
+      val midX = (prev.x + curr.x) * 0.5f
+      val midY = (prev.y + curr.y) * 0.5f
+      quadraticTo(prev.x, prev.y, midX, midY)
+    }
+    lineTo(wavePts.last().x, wavePts.last().y)
+  }
+
+  var secondaryWavePath: Path? = null
+  var secondaryStrokeColor = Color.Unspecified
+  val effectiveStrokeWidth: Float
+  val strokeStyle: Stroke
+
+  when (segment.strokePattern) {
+    DialogueStrokePattern.SOLID -> {
+      effectiveStrokeWidth = strokeWidth
+      strokeStyle = Stroke(
+        width = strokeWidth,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round
+      )
+    }
+    DialogueStrokePattern.DASHED -> {
+      effectiveStrokeWidth = strokeWidth
+      strokeStyle = Stroke(
+        width = strokeWidth,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round,
+        pathEffect = PathEffect.dashPathEffect(
+          intervals = floatArrayOf(8f * density, 5f * density),
+          phase = 0f
+        )
+      )
+    }
+    DialogueStrokePattern.DOTTED -> {
+      effectiveStrokeWidth = strokeWidth
+      strokeStyle = Stroke(
+        width = strokeWidth,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round,
+        pathEffect = PathEffect.dashPathEffect(
+          intervals = floatArrayOf(2f * density, 5f * density),
+          phase = 0f
+        )
+      )
+    }
+    DialogueStrokePattern.DOUBLE_WAVE -> {
+      val thinWidth = (strokeWidth * 0.65f).coerceAtLeast(1.4f * density)
+      val offsetPx = (strokeWidth * 0.85f).coerceAtLeast(2.0f * density)
+      effectiveStrokeWidth = thinWidth
+      secondaryWavePath = Path().apply {
+        moveTo(wavePts.first().x, wavePts.first().y - offsetPx)
+        for (i in 1 until wavePts.size) {
+          val prev = wavePts[i - 1]
+          val curr = wavePts[i]
+          val midX = (prev.x + curr.x) * 0.5f
+          val midY = (prev.y + curr.y) * 0.5f - offsetPx
+          quadraticTo(prev.x, prev.y - offsetPx, midX, midY)
+        }
+        lineTo(wavePts.last().x, wavePts.last().y - offsetPx)
+      }
+      secondaryStrokeColor = segment.color.copy(alpha = strokeAlpha * 0.9f)
+      strokeStyle = Stroke(
+        width = thinWidth,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round
+      )
+    }
+  }
+
+  return CachedWavySegmentDrawData(
+    fillPath = fillPath,
+    fillBrush = fillBrush,
+    wavePath = wavePath,
+    strokeColor = strokeColor,
+    strokeStyle = strokeStyle,
+    secondaryWavePath = secondaryWavePath,
+    secondaryStrokeColor = secondaryStrokeColor,
+    baseAlpha = baseAlpha,
+    strokeAlpha = strokeAlpha,
+    strokeWidth = effectiveStrokeWidth,
+    strokePattern = segment.strokePattern
+  )
+}
+
+internal fun buildCachedWavySegmentDrawDataList(
+  text: AnnotatedString,
+  layout: TextLayoutResult,
+  density: Float,
+  isDarkTheme: Boolean
+): List<CachedWavySegmentDrawData> {
+  val segments = extractDialogueLineSegments(text, layout)
+  if (segments.isEmpty()) return emptyList()
+  return segments.mapNotNull { seg ->
+    buildWavySegmentDrawData(
+      segment = seg,
+      density = density,
+      isDarkTheme = isDarkTheme
+    )
+  }
+}
+
+private fun DrawScope.drawCachedWavyCrayonSegment(data: CachedWavySegmentDrawData) {
   // Layer 1: Soft pastel crayon wash with feathered ends
   drawPath(
-    path = fillPath,
-    brush = Brush.horizontalGradient(
-      colorStops = arrayOf(
-        0.0f to segment.color.copy(alpha = tipAlpha),
-        0.08f to segment.color.copy(alpha = baseAlpha),
-        0.92f to segment.color.copy(alpha = baseAlpha),
-        1.0f to segment.color.copy(alpha = tipAlpha)
-      ),
-      startX = minX,
-      endX = maxX
-    )
+    path = data.fillPath,
+    brush = data.fillBrush
   )
 
   // Layer 2: Cute slightly bolder wavy crayon accent stroke along the lower edge
-  val wavePts = geom.centerWavePoints
-  if (wavePts.size >= 2) {
-    val wavePath = Path().apply {
-      moveTo(wavePts.first().x, wavePts.first().y)
-      for (i in 1 until wavePts.size) {
-        val prev = wavePts[i - 1]
-        val curr = wavePts[i]
-        val midX = (prev.x + curr.x) * 0.5f
-        val midY = (prev.y + curr.y) * 0.5f
-        quadraticTo(prev.x, prev.y, midX, midY)
-      }
-      lineTo(wavePts.last().x, wavePts.last().y)
-    }
-    val strokeWidth = ((segment.bottom - segment.top) * 0.15f).coerceIn(2.0f * density, 4.2f * density)
-    val strokeAlpha = if (isDarkTheme) 0.24f else 0.20f
-    when (segment.strokePattern) {
-      DialogueStrokePattern.SOLID -> {
-        drawPath(
-          path = wavePath,
-          color = segment.color.copy(alpha = strokeAlpha),
-          style = Stroke(
-            width = strokeWidth,
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round
-          )
-        )
-      }
-      DialogueStrokePattern.DASHED -> {
-        drawPath(
-          path = wavePath,
-          color = segment.color.copy(alpha = strokeAlpha),
-          style = Stroke(
-            width = strokeWidth,
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round,
-            pathEffect = PathEffect.dashPathEffect(
-              intervals = floatArrayOf(8f * density, 5f * density),
-              phase = 0f
-            )
-          )
-        )
-      }
-      DialogueStrokePattern.DOTTED -> {
-        drawPath(
-          path = wavePath,
-          color = segment.color.copy(alpha = strokeAlpha),
-          style = Stroke(
-            width = strokeWidth,
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round,
-            pathEffect = PathEffect.dashPathEffect(
-              intervals = floatArrayOf(2f * density, 5f * density),
-              phase = 0f
-            )
-          )
-        )
-      }
-      DialogueStrokePattern.DOUBLE_WAVE -> {
-        val thinWidth = (strokeWidth * 0.65f).coerceAtLeast(1.4f * density)
-        val offsetPx = (strokeWidth * 0.85f).coerceAtLeast(2.0f * density)
-        val upperWavePath = Path().apply {
-          moveTo(wavePts.first().x, wavePts.first().y - offsetPx)
-          for (i in 1 until wavePts.size) {
-            val prev = wavePts[i - 1]
-            val curr = wavePts[i]
-            val midX = (prev.x + curr.x) * 0.5f
-            val midY = (prev.y + curr.y) * 0.5f - offsetPx
-            quadraticTo(prev.x, prev.y - offsetPx, midX, midY)
-          }
-          lineTo(wavePts.last().x, wavePts.last().y - offsetPx)
-        }
-        drawPath(
-          path = wavePath,
-          color = segment.color.copy(alpha = strokeAlpha),
-          style = Stroke(
-            width = thinWidth,
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round
-          )
-        )
-        drawPath(
-          path = upperWavePath,
-          color = segment.color.copy(alpha = strokeAlpha * 0.9f),
-          style = Stroke(
-            width = thinWidth,
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round
-          )
-        )
-      }
+  val wavePath = data.wavePath
+  if (wavePath != null) {
+    drawPath(
+      path = wavePath,
+      color = data.strokeColor,
+      style = data.strokeStyle
+    )
+    val upperWavePath = data.secondaryWavePath
+    if (upperWavePath != null) {
+      drawPath(
+        path = upperWavePath,
+        color = data.secondaryStrokeColor,
+        style = data.strokeStyle
+      )
     }
   }
 }
@@ -477,12 +553,20 @@ fun WavyDialogueText(
     buildSpeakerStateDescription(text, speakerSemanticLabel)
   }
 
+  val cachedSegmentDrawData = remember(text, textLayoutResult, density.density, isDarkTheme) {
+    val layout = textLayoutResult ?: return@remember emptyList()
+    buildCachedWavySegmentDrawDataList(
+      text = text,
+      layout = layout,
+      density = density.density,
+      isDarkTheme = isDarkTheme
+    )
+  }
+
   androidx.compose.foundation.layout.Box(
     modifier = modifier.drawBehind {
-      val layout = textLayoutResult ?: return@drawBehind
-      val segments = extractDialogueLineSegments(text, layout)
-      for (seg in segments) {
-        drawWavyCrayonSegment(seg, isDarkTheme = isDarkTheme)
+      for (seg in cachedSegmentDrawData) {
+        drawCachedWavyCrayonSegment(seg)
       }
     }
   ) {

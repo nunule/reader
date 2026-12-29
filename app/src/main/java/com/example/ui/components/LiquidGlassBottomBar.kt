@@ -16,15 +16,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
@@ -39,7 +41,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,11 +56,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.PlusJakartaSansFontFamily
@@ -65,7 +71,6 @@ import com.example.viewmodel.NavigationTab
 private data class GlassNavItem(
   val tab: NavigationTab,
   val label: String,
-  val contentDescription: String,
   val selectedIcon: ImageVector,
   val unselectedIcon: ImageVector,
   val testTag: String
@@ -75,7 +80,6 @@ private val GLASS_NAV_ITEMS = listOf(
   GlassNavItem(
     tab = NavigationTab.BOOKSHELF,
     label = "书架",
-    contentDescription = "书架",
     selectedIcon = Icons.Default.MenuBook,
     unselectedIcon = Icons.Outlined.MenuBook,
     testTag = "nav_tab_bookshelf"
@@ -83,7 +87,6 @@ private val GLASS_NAV_ITEMS = listOf(
   GlassNavItem(
     tab = NavigationTab.STATS,
     label = "阅读数据",
-    contentDescription = "统计",
     selectedIcon = Icons.Default.BarChart,
     unselectedIcon = Icons.Outlined.BarChart,
     testTag = "nav_tab_stats"
@@ -91,7 +94,6 @@ private val GLASS_NAV_ITEMS = listOf(
   GlassNavItem(
     tab = NavigationTab.SETTINGS,
     label = "个人中心",
-    contentDescription = "设置",
     selectedIcon = Icons.Default.Person,
     unselectedIcon = Icons.Outlined.Person,
     testTag = "nav_tab_settings"
@@ -206,7 +208,7 @@ fun LiquidGlassBottomBar(
       modifier = Modifier
         .fillMaxWidth()
         .widthIn(max = 356.dp)
-        .height(64.dp)
+        .heightIn(min = 64.dp)
         .shadow(
           elevation = if (isDark) 20.dp else 14.dp,
           shape = CircleShape,
@@ -249,37 +251,49 @@ fun LiquidGlassBottomBar(
         .padding(5.dp)
         .testTag("bottom_nav_bar")
     ) {
-      BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val tabWidth = maxWidth / GLASS_NAV_ITEMS.size
-        val indicatorOffset by animateDpAsState(
-          targetValue = tabWidth * selectedIndex,
-          animationSpec = spring(
-            dampingRatio = 0.78f,
-            stiffness = Spring.StiffnessMedium
-          ),
-          label = "liquid_glass_indicator_offset"
-        )
+      val density = LocalDensity.current
+      var innerWidthPx by remember { mutableIntStateOf(0) }
+      val tabWidth = with(density) { (innerWidthPx.toFloat() / GLASS_NAV_ITEMS.size.coerceAtLeast(1)).toDp() }
+      val indicatorOffset by animateDpAsState(
+        targetValue = tabWidth * selectedIndex,
+        animationSpec = spring(
+          dampingRatio = 0.78f,
+          stiffness = Spring.StiffnessMedium
+        ),
+        label = "liquid_glass_indicator_offset"
+      )
 
-        // Gliding Liquid Glass Active Lens Pill
-        Box(
-          modifier = Modifier
-            .offset(x = indicatorOffset)
-            .width(tabWidth)
-            .fillMaxHeight()
-            .shadow(
-              elevation = if (isDark) 4.dp else 5.dp,
-              shape = CircleShape,
-              ambientColor = Color.Black.copy(alpha = if (isDark) 0.35f else 0.10f),
-              spotColor = Color.Black.copy(alpha = if (isDark) 0.40f else 0.12f)
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .onSizeChanged { innerWidthPx = it.width }
+      ) {
+        // Gliding Liquid Glass Active Lens Pill matching dynamic tab row height
+        Box(modifier = Modifier.matchParentSize()) {
+          if (innerWidthPx > 0) {
+            Box(
+              modifier = Modifier
+                .offset(x = indicatorOffset)
+                .width(tabWidth)
+                .fillMaxHeight()
+                .shadow(
+                  elevation = if (isDark) 4.dp else 5.dp,
+                  shape = CircleShape,
+                  ambientColor = Color.Black.copy(alpha = if (isDark) 0.35f else 0.10f),
+                  spotColor = Color.Black.copy(alpha = if (isDark) 0.40f else 0.12f)
+                )
+                .clip(CircleShape)
+                .background(activePillFillBrush)
+                .border(width = 0.75.dp, brush = activePillBorderBrush, shape = CircleShape)
             )
-            .clip(CircleShape)
-            .background(activePillFillBrush)
-            .border(width = 0.75.dp, brush = activePillBorderBrush, shape = CircleShape)
-        )
+          }
+        }
 
-        // Interactive 3-Tab Row (each tab is ~110dp x 54dp -> well above 48dp touch target)
+        // Interactive 3-Tab Row (each tab >= 48dp height and scales cleanly at 200% font scale)
         Row(
-          modifier = Modifier.fillMaxSize(),
+          modifier = Modifier
+            .fillMaxWidth()
+            .selectableGroup(),
           verticalAlignment = Alignment.CenterVertically
         ) {
           GLASS_NAV_ITEMS.forEach { item ->
@@ -294,22 +308,23 @@ fun LiquidGlassBottomBar(
             Column(
               modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight()
+                .heightIn(min = 54.dp)
                 .clip(CircleShape)
-                .semantics { selected = isSelected }
-                .clickable(
+                .selectable(
+                  selected = isSelected,
                   interactionSource = interactionSource,
                   indication = ripple(bounded = true, color = activeContentColor.copy(alpha = 0.14f)),
                   role = Role.Tab,
                   onClick = { onSelectTab(item.tab) }
                 )
+                .padding(horizontal = 4.dp, vertical = 6.dp)
                 .testTag(item.testTag),
               horizontalAlignment = Alignment.CenterHorizontally,
               verticalArrangement = Arrangement.Center
             ) {
               Icon(
                 imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                contentDescription = item.contentDescription,
+                contentDescription = null,
                 tint = itemColor,
                 modifier = Modifier.size(21.dp)
               )
@@ -317,12 +332,14 @@ fun LiquidGlassBottomBar(
               Text(
                 text = item.label,
                 fontSize = 10.5.sp,
-                lineHeight = 12.sp,
+                lineHeight = 13.sp,
                 fontFamily = PlusJakartaSansFontFamily,
                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                 letterSpacing = 0.1.sp,
                 color = itemColor,
-                maxLines = 1
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
               )
             }
           }

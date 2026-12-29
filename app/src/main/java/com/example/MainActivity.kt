@@ -2,10 +2,13 @@ package com.example
 
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,8 +30,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.example.parser.PdfPageBitmapCache
 import com.example.preferences.AppThemeMode
 import com.example.preferences.AppUiStyle
+import com.example.ui.components.EpubImageCache
 import com.example.ui.components.LiquidGlassBottomBar
 import com.example.ui.components.PixelBottomNavBar
 import com.example.ui.components.PrivacyLockOverlay
@@ -40,12 +45,21 @@ import com.example.ui.theme.LocalAppUiStyle
 import com.example.ui.theme.ReaderLifeTheme
 import com.example.viewmodel.NavigationTab
 import com.example.viewmodel.ReaderViewModel
+import java.io.File
 
 class MainActivity : ComponentActivity() {
   private val viewModel: ReaderViewModel by viewModels()
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    EpubImageCache.configureAllowedRoot(File(filesDir, "epub_images"))
+    PdfPageBitmapCache.configureAllowedRoot(File(filesDir, "pdf_books"))
+    applyWindowSecureFlag(viewModel.privacyLockConfig.value.enabled)
+    lifecycleScope.launch {
+      viewModel.privacyLockConfig.collect { config ->
+        applyWindowSecureFlag(config.enabled)
+      }
+    }
     enableEdgeToEdge()
     setContent {
       val settings by viewModel.readerSettings.collectAsState()
@@ -57,6 +71,14 @@ class MainActivity : ComponentActivity() {
       ReaderLifeTheme(darkTheme = darkTheme, uiStyle = settings.appUiStyle) {
         ReaderLifeApp(viewModel = viewModel)
       }
+    }
+  }
+
+  private fun applyWindowSecureFlag(secure: Boolean) {
+    if (secure) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
   }
 
@@ -109,8 +131,11 @@ fun ReaderLifeApp(viewModel: ReaderViewModel) {
       // Conditionally composed to isolate background screens from TalkBack and keyboard focus
       PrivacyLockOverlay(
         biometricEnabled = lockConfig.biometricEnabled,
-        onVerifyPin = { pin -> viewModel.verifyPrivacyPin(pin) },
+        onVerifyPin = { pin -> viewModel.verifyPrivacyPinAsync(pin).isSuccess },
         onUnlocked = { viewModel.unlockApp() },
+        lockoutUntilMillis = lockConfig.lockoutUntilMillis,
+        onVerifyPinResult = { pin -> viewModel.verifyPrivacyPinAsync(pin) },
+        onResetLockAfterKeystoreError = { viewModel.resetPrivacyLockAfterKeystoreInvalidation() },
         modifier = Modifier.fillMaxSize()
       )
     } else if (activeBook != null) {

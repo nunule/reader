@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -89,6 +90,7 @@ import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -113,6 +115,7 @@ import com.example.viewmodel.ScrollRestoreRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import java.io.File
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -359,14 +362,18 @@ fun ComicReaderView(
       }
     }
 
+    val comicContext = LocalContext.current
+    val epubImagesRoot = remember(comicContext) { File(comicContext.filesDir, "epub_images") }
+    val pdfBooksRoot = remember(comicContext) { File(comicContext.filesDir, "pdf_books") }
+
     LaunchedEffect(currentFlatIndex, comicPages) {
       if (comicPages.isEmpty()) return@LaunchedEffect
       withContext(Dispatchers.IO) {
         for (delta in 1..2) {
           val upcoming = comicPages.getOrNull(currentFlatIndex + delta) ?: continue
           when (val src = upcoming.source) {
-            is ComicPageSource.PdfPage -> PdfPageBitmapCache.renderPage(src.pdfPath, src.pageIndex, viewportWidthPx)
-            is ComicPageSource.ImageFile -> EpubImageCache.decodeBitmap(src.path, maxDimPx = 1800)
+            is ComicPageSource.PdfPage -> PdfPageBitmapCache.renderPage(src.pdfPath, src.pageIndex, viewportWidthPx, allowedRoot = pdfBooksRoot)
+            is ComicPageSource.ImageFile -> EpubImageCache.decodeBitmap(src.path, maxDimPx = 1800, allowedRoot = epubImagesRoot)
           }
         }
       }
@@ -923,7 +930,7 @@ fun ComicReaderView(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.width(62.dp)
+                modifier = Modifier.widthIn(min = 62.dp)
               )
               AccessibleSlider(
                 value = sliderValue,
@@ -1042,10 +1049,22 @@ private fun ComicPageImageView(
   canvasOnBg: Color,
   modifier: Modifier = Modifier
 ) {
-  val initialBitmap = remember(source, targetWidthPx) {
+  val context = LocalContext.current
+  val epubImagesRoot = remember(context) { File(context.filesDir, "epub_images") }
+  val pdfBooksRoot = remember(context) { File(context.filesDir, "pdf_books") }
+
+  val initialBitmap = remember(source, targetWidthPx, epubImagesRoot, pdfBooksRoot) {
     when (source) {
-      is ComicPageSource.PdfPage -> PdfPageBitmapCache.getCached(source.pdfPath, source.pageIndex, ((targetWidthPx + 159) / 160) * 160)
-      is ComicPageSource.ImageFile -> EpubImageCache.getCached(source.path)
+      is ComicPageSource.PdfPage -> {
+        if (ChapterContentEngine.resolveConfinedFile(source.pdfPath, pdfBooksRoot) != null) {
+          PdfPageBitmapCache.getCached(source.pdfPath, source.pageIndex, ((targetWidthPx + 159) / 160) * 160)
+        } else null
+      }
+      is ComicPageSource.ImageFile -> {
+        if (ChapterContentEngine.resolveConfinedFile(source.path, epubImagesRoot) != null) {
+          EpubImageCache.getCached(source.path)
+        } else null
+      }
     }
   }
 
@@ -1059,12 +1078,16 @@ private fun ComicPageImageView(
     } else {
       val bmp = withContext(Dispatchers.IO) {
         when (source) {
-          is ComicPageSource.PdfPage -> PdfPageBitmapCache.renderPage(source.pdfPath, source.pageIndex, targetWidthPx)
-          is ComicPageSource.ImageFile -> EpubImageCache.decodeBitmap(source.path, maxDimPx = 1800)
+          is ComicPageSource.PdfPage -> PdfPageBitmapCache.renderPage(source.pdfPath, source.pageIndex, targetWidthPx, allowedRoot = pdfBooksRoot)
+          is ComicPageSource.ImageFile -> EpubImageCache.decodeBitmap(source.path, maxDimPx = 1800, allowedRoot = epubImagesRoot)
         }
       }
       value = if (bmp != null) ComicLoadState.Ready(bmp) else ComicLoadState.Error
     }
+  }
+
+  val pageDescription = remember(source, pageNumber) {
+    (source as? ComicPageSource.ImageFile)?.altText?.takeIf { it.isNotBlank() } ?: "漫画第 $pageNumber 页"
   }
 
   when (val state = loadState) {
@@ -1072,7 +1095,7 @@ private fun ComicPageImageView(
       if (fillViewport) {
         Image(
           bitmap = state.bitmap,
-          contentDescription = "漫画第 $pageNumber 页",
+          contentDescription = pageDescription,
           contentScale = ContentScale.Fit,
           modifier = modifier.fillMaxSize()
         )
@@ -1081,7 +1104,7 @@ private fun ComicPageImageView(
           .coerceIn(0.25f, 3.5f)
         Image(
           bitmap = state.bitmap,
-          contentDescription = "漫画第 $pageNumber 页",
+          contentDescription = pageDescription,
           contentScale = ContentScale.FillWidth,
           modifier = modifier
             .fillMaxWidth()
@@ -1119,7 +1142,7 @@ private fun ComicPageImageView(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
           Icon(
             Icons.Default.BrokenImage,
-            contentDescription = "第 $pageNumber 页加载失败",
+            contentDescription = null,
             tint = canvasOnBg.copy(alpha = 0.55f),
             modifier = Modifier.size(30.dp)
           )

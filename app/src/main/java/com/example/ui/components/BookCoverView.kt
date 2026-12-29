@@ -29,6 +29,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,8 +49,12 @@ fun BookCoverView(
   loadCoverData: suspend (Long) -> ByteArray?,
   modifier: Modifier = Modifier,
   width: Dp = 105.dp,
-  height: Dp = 152.dp
+  height: Dp = 152.dp,
+  decorative: Boolean = false
 ) {
+  val density = LocalDensity.current
+  val targetWidthPx = with(density) { width.roundToPx().coerceAtLeast(1) }
+  val targetHeightPx = with(density) { height.roundToPx().coerceAtLeast(1) }
   val cacheVersion by BookCoverCache.invalidationVersion.collectAsState()
   val coverBitmap by produceState<ImageBitmap?>(
     initialValue = if (book.hasCoverImage) BookCoverCache.get(book.id) else null,
@@ -60,7 +66,11 @@ fun BookCoverView(
       value = null
       return@produceState
     }
-    value = BookCoverCache.get(book.id) ?: BookCoverCache.getOrLoad(book.id) {
+    value = BookCoverCache.get(book.id) ?: BookCoverCache.getOrLoad(
+      bookId = book.id,
+      targetWidthPx = targetWidthPx,
+      targetHeightPx = targetHeightPx
+    ) {
       loadCoverData(book.id)
     }
   }
@@ -74,7 +84,8 @@ fun BookCoverView(
     coverBitmap = coverBitmap,
     modifier = modifier,
     width = width,
-    height = height
+    height = height,
+    decorative = decorative
   )
 }
 
@@ -83,18 +94,47 @@ fun BookCoverView(
   book: BookEntity,
   modifier: Modifier = Modifier,
   width: Dp = 105.dp,
-  height: Dp = 152.dp
+  height: Dp = 152.dp,
+  decorative: Boolean = false
 ) {
+  val density = LocalDensity.current
+  val targetWidthPx = with(density) { width.roundToPx().coerceAtLeast(1) }
+  val targetHeightPx = with(density) { height.roundToPx().coerceAtLeast(1) }
   val coverBytes = book.coverImageData
-  val coverBitmap by produceState<ImageBitmap?>(
-    initialValue = null,
-    key1 = coverBytes
-  ) {
-    value = if (coverBytes == null || coverBytes.isEmpty()) {
+  val contentHash = coverBytes?.contentHashCode() ?: 0
+  val contentSize = coverBytes?.size ?: 0
+  val cacheKey = remember(book.id, contentSize, contentHash, targetWidthPx, targetHeightPx) {
+    if (coverBytes == null || coverBytes.isEmpty()) {
       null
     } else {
-      withContext(Dispatchers.IO) {
-        BookCoverCache.decodeBytesSafely(coverBytes)
+      BookCoverCache.buildContentCacheKey(
+        bookId = book.id,
+        bytes = coverBytes,
+        targetWidthPx = targetWidthPx,
+        targetHeightPx = targetHeightPx
+      )
+    }
+  }
+  val cachedBitmap = cacheKey?.let { BookCoverCache.getCached(it) }
+  val coverBitmap by produceState<ImageBitmap?>(
+    initialValue = cachedBitmap,
+    key1 = cacheKey
+  ) {
+    if (cacheKey == null || coverBytes == null || coverBytes.isEmpty()) {
+      value = null
+      return@produceState
+    }
+    val hit = BookCoverCache.getCached(cacheKey)
+    if (hit != null) {
+      value = hit
+    } else {
+      value = withContext(Dispatchers.IO) {
+        BookCoverCache.decodeCoverBitmap(
+          cacheKey = cacheKey,
+          bytes = coverBytes,
+          targetWidthPx = targetWidthPx,
+          targetHeightPx = targetHeightPx
+        )
       }
     }
   }
@@ -108,7 +148,8 @@ fun BookCoverView(
     coverBitmap = coverBitmap,
     modifier = modifier,
     width = width,
-    height = height
+    height = height,
+    decorative = decorative
   )
 }
 
@@ -122,7 +163,8 @@ private fun BookCoverContent(
   coverBitmap: ImageBitmap?,
   modifier: Modifier = Modifier,
   width: Dp = 105.dp,
-  height: Dp = 152.dp
+  height: Dp = 152.dp,
+  decorative: Boolean = true
 ) {
   // Curated Nordic / Architectural matte editorial tones (no garish saturated gradients)
   val editorialPalette = remember(coverColorHex) {
@@ -173,7 +215,7 @@ private fun BookCoverContent(
     if (coverBitmap != null) {
       Image(
         bitmap = coverBitmap,
-        contentDescription = title,
+        contentDescription = if (decorative) null else title,
         modifier = Modifier.fillMaxSize(),
         contentScale = ContentScale.Crop
       )
@@ -267,6 +309,7 @@ private fun BookCoverContent(
       Column(
         modifier = Modifier
           .fillMaxSize()
+          .then(if (decorative) Modifier.clearAndSetSemantics {} else Modifier)
           .padding(
             start = if (isCompact) 9.dp else 13.dp,
             end = if (isCompact) 7.dp else 11.dp,

@@ -26,10 +26,12 @@ import com.example.parser.PdfComicParser
 import com.example.parser.PdfPageBitmapCache
 import com.example.parser.SampleBooks
 import com.example.parser.TxtParser
+import com.example.preferences.BiometricCryptoHelper
 import com.example.preferences.ChineseConversionMode
 import com.example.preferences.CustomFontEntry
 import com.example.preferences.CustomFontLoader
 import com.example.preferences.PinSecurityManager
+import com.example.preferences.PinVerificationStatus
 import com.example.preferences.PreferencesManager
 import com.example.preferences.PrivacyLockConfig
 import com.example.preferences.ReaderSettings
@@ -132,6 +134,16 @@ enum class BookshelfFilterType(val label: String) {
   AUTHOR("作者")
 }
 
+sealed class PinVerifyResult {
+  data object Success : PinVerifyResult()
+  data class InvalidPin(val failedAttempts: Int, val lockoutSeconds: Long = 0L) : PinVerifyResult()
+  data class LockedOut(val remainingSeconds: Long) : PinVerifyResult()
+  data object KeystoreInvalidated : PinVerifyResult()
+
+  val isSuccess: Boolean
+    get() = this is Success
+}
+
 object ShelfGroupKeys {
   const val ALL = "全部"
   const val FAVORITES = "收藏"
@@ -146,7 +158,8 @@ class ReaderViewModel internal constructor(
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
   seedSampleBooksOnInit: Boolean = true,
-  private val progressDebounceMs: Long = SCROLL_PROGRESS_DEBOUNCE_MS
+  private val progressDebounceMs: Long = SCROLL_PROGRESS_DEBOUNCE_MS,
+  private val clockMillis: () -> Long = { System.currentTimeMillis() }
 ) : AndroidViewModel(application) {
   constructor(application: Application) : this(
     application = application,
@@ -157,6 +170,19 @@ class ReaderViewModel internal constructor(
 
   companion object {
     internal const val SCROLL_PROGRESS_DEBOUNCE_MS = 500L
+    internal const val LOCKOUT_TIER_1_ATTEMPTS = 5
+    internal const val LOCKOUT_TIER_1_MILLIS = 30_000L
+    internal const val LOCKOUT_TIER_2_ATTEMPTS = 8
+    internal const val LOCKOUT_TIER_2_MILLIS = 120_000L
+    internal const val LOCKOUT_TIER_3_ATTEMPTS = 10
+    internal const val MAX_LOCKOUT_MILLIS = 300_000L
+
+    internal fun computeLockoutDurationMillis(failedAttempts: Int): Long = when {
+      failedAttempts >= LOCKOUT_TIER_3_ATTEMPTS -> MAX_LOCKOUT_MILLIS
+      failedAttempts >= LOCKOUT_TIER_2_ATTEMPTS -> LOCKOUT_TIER_2_MILLIS
+      failedAttempts >= LOCKOUT_TIER_1_ATTEMPTS -> LOCKOUT_TIER_1_MILLIS
+      else -> 0L
+    }
   }
 
   // Navigation & Screen State
@@ -580,12 +606,122 @@ class ReaderViewModel internal constructor(
     _isAppLocked.value = true
   }
 
-  fun verifyPrivacyPin(candidate: String): Boolean {
+  fun remainingLockoutSeconds(nowMillis: Long = clockMillis()): Long {
     val cfg = _privacyLockConfig.value
-    return PinSecurityManager.verifyPin(candidate, cfg.pinSalt, cfg.pinHash)
+    if (cfg.lockoutUntilMillis <= nowMillis) return 0L
+    val maxAllowedUntil = nowMillis + MAX_LOCKOUT_MILLIS
+    val effectiveUntil = if (cfg.lockoutUntilMillis > maxAllowedUntil) {
+      val clamped = cfg.copy(lockoutUntilMillis = maxAllowedUntil)
+      _privacyLockConfig.value = clamped
+      prefsManager.savePrivacyLockConfig(clamped)
+      maxAllowedUntil
+    } else {
+      cfg.lockoutUntilMillis
+    }
+    val remainingMillis = effectiveUntil - nowMillis
+    if (remainingMillis <= 0L) return 0L
+    return (remainingMillis + 999L) / 1000L
+  }
+
+  fun verifyPrivacyPin(candidate: String): PinVerifyResult {
+    val now = clockMillis()
+    val remaining = remainingLockoutSeconds(now)
+    if (remaining > 0L) {
+      return PinVerifyResult.LockedOut(remaining)
+    }
+    val cfg = _privacyLockConfig.value
+    val status = PinSecurityManager.verifyPinDetailed(candidate, cfg.pinSalt, cfg.pinHash)
+    return applyPinVerificationStatus(candidate, cfg, status, now)
+  }
+
+  suspend fun verifyPrivacyPinAsync(candidate: String): PinVerifyResult {
+    val now = clockMillis()
+    val remaining = remainingLockoutSeconds(now)
+    if (remaining > 0L) {
+      return PinVerifyResult.LockedOut(remaining)
+    }
+    val cfg = _privacyLockConfig.value
+    val status = withContext(defaultDispatcher) {
+      PinSecurityManager.verifyPinDetailed(candidate, cfg.pinSalt, cfg.pinHash)
+    }
+    return if (status == PinVerificationStatus.MATCH_LEGACY_V1) {
+      val (newSalt, newHash) = withContext(defaultDispatcher) {
+        val salt = PinSecurityManager.generateSaltHex()
+        salt to PinSecurityManager.hashPin(candidate, salt)
+      }
+      applyPinVerificationStatus(candidate, cfg, status, now, precomputedUpgrade = newSalt to newHash)
+    } else {
+      applyPinVerificationStatus(candidate, cfg, status, now)
+    }
+  }
+
+  private fun applyPinVerificationStatus(
+    candidate: String,
+    cfg: PrivacyLockConfig,
+    status: PinVerificationStatus,
+    nowMillis: Long,
+    precomputedUpgrade: Pair<String, String>? = null
+  ): PinVerifyResult {
+    return when (status) {
+      PinVerificationStatus.MATCH_V2 -> {
+        if (cfg.failedPinAttempts != 0 || cfg.lockoutUntilMillis != 0L) {
+          val reset = cfg.copy(failedPinAttempts = 0, lockoutUntilMillis = 0L)
+          _privacyLockConfig.value = reset
+          prefsManager.savePrivacyLockConfig(reset)
+        }
+        // Recreate any biometric key invalidated by enrollment changes only after valid PIN entry
+        if (BiometricCryptoHelper.createEncryptionCipher() is BiometricCryptoHelper.CipherResult.KeyInvalidated) {
+          BiometricCryptoHelper.resetBiometricKey()
+        }
+        PinVerifyResult.Success
+      }
+      PinVerificationStatus.MATCH_LEGACY_V1 -> {
+        val (newSalt, newHash) = precomputedUpgrade ?: run {
+          val salt = PinSecurityManager.generateSaltHex()
+          salt to PinSecurityManager.hashPin(candidate, salt)
+        }
+        val upgraded = cfg.copy(
+          pinSalt = newSalt,
+          pinHash = newHash,
+          pinVersion = PinSecurityManager.CURRENT_HASH_VERSION,
+          failedPinAttempts = 0,
+          lockoutUntilMillis = 0L
+        )
+        _privacyLockConfig.value = upgraded
+        prefsManager.savePrivacyLockConfig(upgraded)
+        if (BiometricCryptoHelper.createEncryptionCipher() is BiometricCryptoHelper.CipherResult.KeyInvalidated) {
+          BiometricCryptoHelper.resetBiometricKey()
+        }
+        PinVerifyResult.Success
+      }
+      PinVerificationStatus.KEYSTORE_INVALIDATED -> {
+        PinVerifyResult.KeystoreInvalidated
+      }
+      PinVerificationStatus.MISMATCH -> {
+        val nextAttempts = cfg.failedPinAttempts + 1
+        val cooldownMillis = computeLockoutDurationMillis(nextAttempts)
+        val lockoutUntil = if (cooldownMillis > 0L) nowMillis + cooldownMillis else 0L
+        val updated = cfg.copy(
+          failedPinAttempts = nextAttempts,
+          lockoutUntilMillis = lockoutUntil
+        )
+        _privacyLockConfig.value = updated
+        prefsManager.savePrivacyLockConfig(updated)
+        PinVerifyResult.InvalidPin(
+          failedAttempts = nextAttempts,
+          lockoutSeconds = cooldownMillis / 1000L
+        )
+      }
+    }
   }
 
   fun unlockApp() {
+    val cfg = _privacyLockConfig.value
+    if (cfg.failedPinAttempts != 0 || cfg.lockoutUntilMillis != 0L) {
+      val reset = cfg.copy(failedPinAttempts = 0, lockoutUntilMillis = 0L)
+      _privacyLockConfig.value = reset
+      prefsManager.savePrivacyLockConfig(reset)
+    }
     _isAppLocked.value = false
   }
 
@@ -593,23 +729,79 @@ class ReaderViewModel internal constructor(
     if (!PinSecurityManager.isValidPinFormat(newPin)) return
     val salt = PinSecurityManager.generateSaltHex()
     val hash = PinSecurityManager.hashPin(newPin, salt)
+    commitNewPrivacyPin(salt, hash, enableBiometric)
+  }
+
+  suspend fun setPrivacyPinAndEnableAsync(
+    newPin: String,
+    enableBiometric: Boolean = _privacyLockConfig.value.biometricEnabled
+  ) {
+    if (!PinSecurityManager.isValidPinFormat(newPin)) return
+    val (salt, hash) = withContext(defaultDispatcher) {
+      val generatedSalt = PinSecurityManager.generateSaltHex()
+      generatedSalt to PinSecurityManager.hashPin(newPin, generatedSalt)
+    }
+    commitNewPrivacyPin(salt, hash, enableBiometric)
+  }
+
+  private fun commitNewPrivacyPin(salt: String, hash: String, enableBiometric: Boolean) {
     val next = PrivacyLockConfig(
       enabled = true,
       biometricEnabled = enableBiometric,
       pinSalt = salt,
-      pinHash = hash
+      pinHash = hash,
+      pinVersion = PinSecurityManager.CURRENT_HASH_VERSION,
+      failedPinAttempts = 0,
+      lockoutUntilMillis = 0L
     )
     _privacyLockConfig.value = next
     prefsManager.savePrivacyLockConfig(next)
     _uiMessages.tryEmit(UiMessage("应用隐私锁已启用"))
   }
 
-  fun disablePrivacyLock() {
-    val next = _privacyLockConfig.value.copy(enabled = false)
+  fun disablePrivacyLock(currentPin: String): Boolean {
+    val result = verifyPrivacyPin(currentPin)
+    if (!result.isSuccess) return false
+    applyPrivacyLockDisabled()
+    return true
+  }
+
+  suspend fun disablePrivacyLockAsync(currentPin: String): PinVerifyResult {
+    val result = verifyPrivacyPinAsync(currentPin)
+    if (result.isSuccess) {
+      applyPrivacyLockDisabled()
+    }
+    return result
+  }
+
+  private fun applyPrivacyLockDisabled() {
+    val next = _privacyLockConfig.value.copy(
+      enabled = false,
+      failedPinAttempts = 0,
+      lockoutUntilMillis = 0L
+    )
     _privacyLockConfig.value = next
     _isAppLocked.value = false
     prefsManager.savePrivacyLockConfig(next)
     _uiMessages.tryEmit(UiMessage("应用隐私锁已关闭"))
+  }
+
+  fun resetPrivacyLockAfterKeystoreInvalidation() {
+    PinSecurityManager.resetPinPepperKey()
+    BiometricCryptoHelper.resetBiometricKey()
+    val reset = PrivacyLockConfig(
+      enabled = false,
+      biometricEnabled = _privacyLockConfig.value.biometricEnabled,
+      pinSalt = "",
+      pinHash = "",
+      pinVersion = PinSecurityManager.CURRENT_HASH_VERSION,
+      failedPinAttempts = 0,
+      lockoutUntilMillis = 0L
+    )
+    _privacyLockConfig.value = reset
+    _isAppLocked.value = false
+    prefsManager.savePrivacyLockConfig(reset)
+    _uiMessages.tryEmit(UiMessage("隐私锁已重置，请重新设置密码"))
   }
 
   fun setBiometricUnlockEnabled(enabled: Boolean) {
@@ -1272,12 +1464,16 @@ class ReaderViewModel internal constructor(
         val searchTarget = if (convMode == ChineseConversionMode.ORIGINAL) plain else displayText
 
         var searchPos = 0
+        var simpText: String? = null
         while (hits.size < maxHits) {
           var foundIdx = searchTarget.indexOf(queryConverted, startIndex = searchPos, ignoreCase = true)
           var effectiveLen = queryConverted.length
           if (foundIdx < 0 && querySimp != queryConverted) {
-            val simpText = ChineseScriptConverter.convert(plain, ChineseConversionMode.TO_SIMPLIFIED)
-            foundIdx = simpText.indexOf(querySimp, startIndex = searchPos, ignoreCase = true)
+            val cachedSimp = simpText ?: ChineseScriptConverter.convert(
+              plain,
+              ChineseConversionMode.TO_SIMPLIFIED
+            ).also { simpText = it }
+            foundIdx = cachedSimp.indexOf(querySimp, startIndex = searchPos, ignoreCase = true)
             effectiveLen = querySimp.length
           }
           if (foundIdx < 0) break
@@ -1578,33 +1774,37 @@ class ReaderViewModel internal constructor(
     }
   }
 
-  private suspend fun cleanupBookFiles(bookId: Long) {
+  internal suspend fun cleanupBookFiles(bookId: Long) {
     try {
       val chapters = bookDao.getChaptersForBookOnce(bookId)
       val filesDir = getApplication<Application>().filesDir
       val epubImagesRoot = File(filesDir, "epub_images")
+      val epubImagesCanonical = epubImagesRoot.canonicalFile
+      val pdfBooksRoot = File(filesDir, "pdf_books")
       val parentDirs = mutableSetOf<File>()
       val pdfPaths = mutableSetOf<String>()
       chapters.forEach { ch ->
         ChapterContentEngine.extractImagePaths(ch.content).forEach { path ->
           EpubImageCache.evict(path)
-          val file = File(path)
-          if (file.exists()) {
+          val file = ChapterContentEngine.resolveConfinedFile(path, epubImagesRoot) ?: return@forEach
+          if (file.exists() && file.isFile) {
             file.delete()
-            file.parentFile?.let { parent ->
-              if (parent.parentFile == epubImagesRoot) parentDirs.add(parent)
+            file.parentFile?.canonicalFile?.let { parent ->
+              if (parent != epubImagesCanonical && parent.parentFile == epubImagesCanonical) {
+                parentDirs.add(parent)
+              }
             }
           }
         }
         pdfPaths.addAll(ChapterContentEngine.extractPdfPaths(ch.content))
       }
       parentDirs.forEach { dir ->
-        if (dir.exists() && (dir.listFiles()?.isEmpty() == true)) dir.delete()
+        if (dir.exists() && dir.isDirectory && (dir.listFiles()?.isEmpty() == true)) dir.delete()
       }
       pdfPaths.forEach { pdfPath ->
         PdfPageBitmapCache.evictFile(pdfPath)
-        val file = File(pdfPath)
-        if (file.exists()) file.delete()
+        val file = ChapterContentEngine.resolveConfinedFile(pdfPath, pdfBooksRoot) ?: return@forEach
+        if (file.exists() && file.isFile) file.delete()
       }
     } catch (_: Exception) {
     }

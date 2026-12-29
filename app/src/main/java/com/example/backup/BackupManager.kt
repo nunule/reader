@@ -102,8 +102,14 @@ object BackupManager {
   const val BACKUP_SCHEMA_VERSION = 2
   const val APP_SIGNATURE = "ReaderLife"
   private const val EPUB_IMAGE_PORTABLE_PREFIX = "backup://"
-  private const val MAX_ENTRY_COUNT = 20_000
+  internal const val MAX_ENTRY_COUNT = 20_000
   private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 1024L * 1024L * 1024L // 1 GB safety guard
+  internal const val MAX_LEGACY_JSON_BYTES = 8 * 1024 * 1024 // 8 MiB
+  internal const val MAX_MANIFEST_BYTES = 1 * 1024 * 1024 // 1 MiB
+  internal const val MAX_PREFERENCES_BYTES = 2 * 1024 * 1024 // 2 MiB
+  internal const val MAX_LIBRARY_JSON_BYTES = 10 * 1024 * 1024 // 10 MiB
+  internal const val MAX_CHAPTERS_JSON_BYTES = 10 * 1024 * 1024 // 10 MiB
+  internal const val MAX_COVER_IMAGE_BYTES = 5 * 1024 * 1024 // 5 MiB
 
   fun buildDefaultBackupFilename(nowMillis: Long = System.currentTimeMillis()): String {
     val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date(nowMillis))
@@ -132,6 +138,91 @@ object BackupManager {
     val epubImageArchiveMap = linkedMapOf<String, Pair<String, File>>() // absPath -> (archivePath, file)
     val pdfArchiveMap = linkedMapOf<String, Pair<String, File>>() // absPath -> (archivePath, file)
 
+    fun registerEpubImagePath(rawPath: String): String? {
+      val cleanPath = rawPath.substringBefore("?").trim()
+      val confined = ChapterContentEngine.resolveConfinedFile(cleanPath, epubImagesRoot)
+        ?: return null
+      val canonicalKey = confined.path
+      val existingMapping = epubImageArchiveMap[canonicalKey]
+      return if (existingMapping != null) {
+        "$EPUB_IMAGE_PORTABLE_PREFIX${existingMapping.first}"
+      } else if (confined.exists() && confined.isFile) {
+        val relUnderRoot = computeRelativePath(epubImagesRoot, confined)
+          ?: return null
+        val archivePath = "assets/epub_images/${relUnderRoot.trimStart('/')}"
+        epubImageArchiveMap[canonicalKey] = archivePath to confined
+        "$EPUB_IMAGE_PORTABLE_PREFIX$archivePath"
+      } else {
+        null
+      }
+    }
+
+    fun registerPdfPath(rawPdfPath: String): String? {
+      val cleanPath = rawPdfPath.substringBefore("?").trim()
+      val confined = ChapterContentEngine.resolveConfinedFile(cleanPath, pdfBooksRoot)
+        ?: return null
+      val canonicalKey = confined.path
+      val existingMapping = pdfArchiveMap[canonicalKey]
+      return if (existingMapping != null) {
+        "$EPUB_IMAGE_PORTABLE_PREFIX${existingMapping.first}"
+      } else if (confined.exists() && confined.isFile) {
+        val relUnderRoot = computeRelativePath(pdfBooksRoot, confined)
+          ?: return null
+        val archivePath = "assets/pdf_books/${relUnderRoot.trimStart('/')}"
+        pdfArchiveMap[canonicalKey] = archivePath to confined
+        "$EPUB_IMAGE_PORTABLE_PREFIX$archivePath"
+      } else {
+        null
+      }
+    }
+
+    // Precompute manifest metadata (counts & asset paths on disk) before writing ZIP entries
+    // so manifest.json can be written as the first entry for instant preview inspection.
+    val exportableFonts = mutableListOf<Triple<CustomFontEntry, File, Pair<String, String>>>()
+    val fontsJson = JSONArray()
+    settings.customFonts.forEach { font ->
+      val file = File(font.filePath)
+      if (file.exists() && file.isFile) {
+        val safeName = sanitizeFileName(file.name.ifBlank { "${font.id}.ttf" })
+        val archivePath = "assets/fonts/$safeName"
+        exportableFonts.add(Triple(font, file, safeName to archivePath))
+        fontsJson.put(
+          JSONObject().apply {
+            put("id", font.id)
+            put("displayName", font.displayName)
+            put("fileName", safeName)
+            put("archivePath", archivePath)
+          }
+        )
+      }
+    }
+    val exportedFontCount = exportableFonts.size
+
+    var watermarkFile: File? = null
+    var watermarkArchivePath: String? = null
+    val rawWatermarkPath = settings.customWatermarkPath?.substringBefore("?")?.trim()
+    if (!rawWatermarkPath.isNullOrEmpty()) {
+      val wmFile = File(rawWatermarkPath)
+      if (wmFile.exists() && wmFile.isFile) {
+        watermarkFile = wmFile
+        watermarkArchivePath = "assets/watermark_bg.jpg"
+      }
+    }
+
+    for (book in books) {
+      val chapters = dao.getChaptersForBookOnce(book.id)
+      totalChapterCount += chapters.size
+      for (chapter in chapters) {
+        val content = chapter.content
+        if (content.contains("[[IMG:")) {
+          ChapterContentEngine.rewriteImagePathsOrDrop(content, ::registerEpubImagePath)
+        }
+        if (content.contains("[[PDF:")) {
+          ChapterContentEngine.rewritePdfPathsOrDrop(content, ::registerPdfPath)
+        }
+      }
+    }
+
     ZipOutputStream(BufferedOutputStream(outputStream)).use { zos ->
       fun writeBytesEntry(entryName: String, bytes: ByteArray) {
         if (!writtenEntries.add(entryName)) return
@@ -149,9 +240,26 @@ object BackupManager {
         zos.closeEntry()
       }
 
-      // 1. Export books, covers, chapters, and discover all referenced EPUB inline images
+      // 0. Write manifest.json as the very first ZIP entry so inspectBackup finishes without scanning payloads
+      val manifestJson = JSONObject().apply {
+        put("app", APP_SIGNATURE)
+        put("schemaVersion", BACKUP_SCHEMA_VERSION)
+        put("dbVersion", 2)
+        put("exportedAt", exportedAt)
+        put("bookCount", books.size)
+        put("chapterCount", totalChapterCount)
+        put("bookmarkCount", bookmarks.size)
+        put("highlightCount", highlights.size)
+        put("sessionCount", sessions.size)
+        put("fontCount", exportedFontCount)
+        put("epubImageCount", epubImageArchiveMap.size)
+        put("pdfBookCount", pdfArchiveMap.size)
+        put("hasWatermark", watermarkArchivePath != null)
+      }
+      writeBytesEntry("manifest.json", manifestJson.toString(2).toByteArray(Charsets.UTF_8))
+
+      // 1. Export books, covers, chapters, and rewrite referenced EPUB inline images & PDFs
       val booksJson = JSONArray()
-      var epubFallbackIndex = 0
 
       for (book in books) {
         val coverArchivePath = if (book.coverImageData != null && book.coverImageData.isNotEmpty()) {
@@ -161,46 +269,11 @@ object BackupManager {
         } else null
 
         val chapters = dao.getChaptersForBookOnce(book.id)
-        totalChapterCount += chapters.size
 
         val chaptersJson = JSONArray()
         for (chapter in chapters) {
-          val imgRewritten = ChapterContentEngine.rewriteImagePaths(chapter.content) { rawPath ->
-            val cleanPath = rawPath.substringBefore("?").trim()
-            val existingMapping = epubImageArchiveMap[cleanPath]
-            if (existingMapping != null) {
-              "$EPUB_IMAGE_PORTABLE_PREFIX${existingMapping.first}"
-            } else {
-              val file = File(cleanPath)
-              if (file.exists() && file.isFile) {
-                val relUnderRoot = computeRelativePath(epubImagesRoot, file)
-                  ?: "book_${book.id}/img_${epubFallbackIndex++}_${sanitizeFileName(file.name)}"
-                val archivePath = "assets/epub_images/${relUnderRoot.trimStart('/')}"
-                epubImageArchiveMap[cleanPath] = archivePath to file
-                "$EPUB_IMAGE_PORTABLE_PREFIX$archivePath"
-              } else {
-                rawPath
-              }
-            }
-          }
-          val portableContent = ChapterContentEngine.rewritePdfPaths(imgRewritten) { rawPdfPath ->
-            val cleanPath = rawPdfPath.substringBefore("?").trim()
-            val existingMapping = pdfArchiveMap[cleanPath]
-            if (existingMapping != null) {
-              "$EPUB_IMAGE_PORTABLE_PREFIX${existingMapping.first}"
-            } else {
-              val file = File(cleanPath)
-              if (file.exists() && file.isFile) {
-                val relUnderRoot = computeRelativePath(pdfBooksRoot, file)
-                  ?: "book_${book.id}_${sanitizeFileName(file.name)}"
-                val archivePath = "assets/pdf_books/${relUnderRoot.trimStart('/')}"
-                pdfArchiveMap[cleanPath] = archivePath to file
-                "$EPUB_IMAGE_PORTABLE_PREFIX$archivePath"
-              } else {
-                rawPdfPath
-              }
-            }
-          }
+          val imgRewritten = ChapterContentEngine.rewriteImagePathsOrDrop(chapter.content, ::registerEpubImagePath)
+          val portableContent = ChapterContentEngine.rewritePdfPathsOrDrop(imgRewritten, ::registerPdfPath)
           chaptersJson.put(
             JSONObject().apply {
               put("chapterIndex", chapter.chapterIndex)
@@ -301,36 +374,12 @@ object BackupManager {
       }
       writeBytesEntry("library.json", libraryJson.toString().toByteArray(Charsets.UTF_8))
 
-      // 4. Export custom fonts & watermark image
-      val fontsJson = JSONArray()
-      var exportedFontCount = 0
-      settings.customFonts.forEach { font ->
-        val file = File(font.filePath)
-        if (file.exists() && file.isFile) {
-          val safeName = sanitizeFileName(file.name.ifBlank { "${font.id}.ttf" })
-          val archivePath = "assets/fonts/$safeName"
-          writeFileEntry(archivePath, file)
-          fontsJson.put(
-            JSONObject().apply {
-              put("id", font.id)
-              put("displayName", font.displayName)
-              put("fileName", safeName)
-              put("archivePath", archivePath)
-            }
-          )
-          exportedFontCount++
-        }
+      // 4. Write custom fonts & watermark image
+      exportableFonts.forEach { (_, file, paths) ->
+        writeFileEntry(paths.second, file)
       }
-
-      var watermarkArchivePath: String? = null
-      val rawWatermarkPath = settings.customWatermarkPath?.substringBefore("?")?.trim()
-      if (!rawWatermarkPath.isNullOrEmpty()) {
-        val wmFile = File(rawWatermarkPath)
-        if (wmFile.exists() && wmFile.isFile) {
-          val wmPath = "assets/watermark_bg.jpg"
-          writeFileEntry(wmPath, wmFile)
-          watermarkArchivePath = wmPath
-        }
+      if (watermarkFile != null && watermarkArchivePath != null) {
+        writeFileEntry(watermarkArchivePath, watermarkFile)
       }
 
       // 5. Export full UserProfile & ReaderSettings
@@ -407,24 +456,6 @@ object BackupManager {
         )
       }
       writeBytesEntry("preferences.json", preferencesJson.toString(2).toByteArray(Charsets.UTF_8))
-
-      // 6. Export manifest.json
-      val manifestJson = JSONObject().apply {
-        put("app", APP_SIGNATURE)
-        put("schemaVersion", BACKUP_SCHEMA_VERSION)
-        put("dbVersion", 2)
-        put("exportedAt", exportedAt)
-        put("bookCount", books.size)
-        put("chapterCount", totalChapterCount)
-        put("bookmarkCount", bookmarks.size)
-        put("highlightCount", highlights.size)
-        put("sessionCount", sessions.size)
-        put("fontCount", exportedFontCount)
-        put("epubImageCount", epubImageArchiveMap.size)
-        put("pdfBookCount", pdfArchiveMap.size)
-        put("hasWatermark", watermarkArchivePath != null)
-      }
-      writeBytesEntry("manifest.json", manifestJson.toString(2).toByteArray(Charsets.UTF_8))
     }
 
     return BackupExportResult(
@@ -432,9 +463,9 @@ object BackupManager {
       chapterCount = totalChapterCount,
       bookmarkCount = bookmarks.size,
       sessionCount = sessions.size,
-      fontCount = settings.customFonts.count { File(it.filePath).exists() },
+      fontCount = exportedFontCount,
       epubImageCount = epubImageArchiveMap.size,
-      hasWatermark = settings.customWatermarkPath?.substringBefore("?")?.let { File(it).exists() } == true,
+      hasWatermark = watermarkArchivePath != null,
       exportedAt = exportedAt,
       pdfBookCount = pdfArchiveMap.size,
       highlightCount = highlights.size
@@ -456,7 +487,11 @@ object BackupManager {
 
     val isZip = (header[0].toInt() and 0xFF) == 0x50 && (header[1].toInt() and 0xFF) == 0x4B
     if (!isZip) {
-      val text = buffered.readBytes().toString(Charsets.UTF_8).trim()
+      val text = readStreamBounded(
+        buffered,
+        MAX_LEGACY_JSON_BYTES,
+        "旧版 JSON 备份文件体积超出安全限制"
+      ).toString(Charsets.UTF_8).trim()
       if (!text.startsWith("{")) {
         throw IllegalArgumentException("不是有效的 ReaderLife 备份文件")
       }
@@ -479,14 +514,20 @@ object BackupManager {
     }
 
     var manifestJson: JSONObject? = null
+    var entryCount = 0
     ZipInputStream(buffered).use { zis ->
       var entry = zis.nextEntry
       while (entry != null) {
+        entryCount++
+        if (entryCount > MAX_ENTRY_COUNT) {
+          throw IllegalArgumentException("备份压缩包文件数量超出安全限制")
+        }
         if (!entry.isDirectory && entry.name == "manifest.json") {
-          val bytes = readStreamBounded(zis, 1024 * 1024)
+          val bytes = readStreamBounded(zis, MAX_MANIFEST_BYTES, "清单文件体积超出安全限制")
           manifestJson = JSONObject(bytes.toString(Charsets.UTF_8))
           break
         }
+        zis.closeEntry()
         entry = zis.nextEntry
       }
     }
@@ -549,13 +590,13 @@ object BackupManager {
         throw IllegalArgumentException("备份包结构不完整，已取消恢复以保护现有数据")
       }
 
-      val manifestJson = JSONObject(manifestFile.readText(Charsets.UTF_8))
+      val manifestJson = JSONObject(readFileTextBounded(manifestFile, MAX_MANIFEST_BYTES, "清单文件"))
       if (!APP_SIGNATURE.equals(manifestJson.optString("app"), ignoreCase = true)) {
         throw IllegalArgumentException("备份包签名不匹配，无法恢复")
       }
 
-      val libraryJson = JSONObject(libraryFile.readText(Charsets.UTF_8))
-      val prefsJson = JSONObject(prefsFile.readText(Charsets.UTF_8))
+      val libraryJson = JSONObject(readFileTextBounded(libraryFile, MAX_LIBRARY_JSON_BYTES, "书库索引文件"))
+      val prefsJson = JSONObject(readFileTextBounded(prefsFile, MAX_PREFERENCES_BYTES, "偏好配置文件"))
 
       val filesDir = context.filesDir
       val fontsDir = File(filesDir, "fonts").apply { if (!exists()) mkdirs() }
@@ -685,7 +726,7 @@ object BackupManager {
             ?.let { safeRelativeEntryPath(it) }
             ?.let { resolveSafeChild(stageDir, it) }
             ?.takeIf { it.exists() && it.isFile }
-            ?.readBytes()
+            ?.let { readFileBytesBounded(it, MAX_COVER_IMAGE_BYTES, "封面图片") }
 
           val newBookId = dao.insertBook(
             BookEntity(
@@ -715,25 +756,27 @@ object BackupManager {
             ?.let { resolveSafeChild(stageDir, it) }
 
           if (chaptersPath != null && chaptersPath.exists() && chaptersPath.isFile) {
-            val chArr = JSONArray(chaptersPath.readText(Charsets.UTF_8))
+            val chArr = JSONArray(readFileTextBounded(chaptersPath, MAX_CHAPTERS_JSON_BYTES, "章节数据文件"))
             val chapterEntities = ArrayList<ChapterEntity>(chArr.length())
             for (cIdx in 0 until chArr.length()) {
               val chObj = chArr.optJSONObject(cIdx) ?: continue
               val rawContent = chObj.optString("content", "")
-              val imgRemapped = ChapterContentEngine.rewriteImagePaths(rawContent) { tokenPath ->
+              val imgRemapped = ChapterContentEngine.rewriteImagePathsOrDrop(rawContent) { tokenPath ->
                 if (tokenPath.startsWith(EPUB_IMAGE_PORTABLE_PREFIX)) {
                   val archiveKey = tokenPath.removePrefix(EPUB_IMAGE_PORTABLE_PREFIX)
-                  restoredEpubImageMap[archiveKey] ?: tokenPath
+                  val restoredPath = restoredEpubImageMap[archiveKey] ?: return@rewriteImagePathsOrDrop null
+                  ChapterContentEngine.resolveConfinedFile(restoredPath, epubImagesRoot)?.path
                 } else {
-                  tokenPath
+                  null
                 }
               }
-              val remappedContent = ChapterContentEngine.rewritePdfPaths(imgRemapped) { tokenPath ->
+              val remappedContent = ChapterContentEngine.rewritePdfPathsOrDrop(imgRemapped) { tokenPath ->
                 if (tokenPath.startsWith(EPUB_IMAGE_PORTABLE_PREFIX)) {
                   val archiveKey = tokenPath.removePrefix(EPUB_IMAGE_PORTABLE_PREFIX)
-                  restoredPdfMap[archiveKey] ?: tokenPath
+                  val restoredPath = restoredPdfMap[archiveKey] ?: return@rewritePdfPathsOrDrop null
+                  ChapterContentEngine.resolveConfinedFile(restoredPath, pdfBooksRoot)?.path
                 } else {
-                  tokenPath
+                  null
                 }
               }
               chapterEntities.add(
@@ -926,7 +969,11 @@ object BackupManager {
     prefsManager: PreferencesManager,
     inputStream: InputStream
   ): BackupRestoreResult {
-    val text = inputStream.readBytes().toString(Charsets.UTF_8)
+    val text = readStreamBounded(
+      inputStream,
+      MAX_LEGACY_JSON_BYTES,
+      "旧版 JSON 备份文件体积超出安全限制"
+    ).toString(Charsets.UTF_8)
     val root = JSONObject(text)
     if (!APP_SIGNATURE.equals(root.optString("app"), ignoreCase = true)) {
       throw IllegalArgumentException("该 JSON 文件不是 ReaderLife 备份")
@@ -1137,11 +1184,20 @@ object BackupManager {
           if (!dest.canonicalPath.startsWith(canonicalRoot)) {
             throw SecurityException("检测到非法压缩包路径：${entry.name}")
           }
+          val entryMaxBytes = maxBytesForArchiveEntry(safePath)
+          if (entry.size > entryMaxBytes) {
+            throw IllegalArgumentException("备份文件体积超出安全限制：$safePath")
+          }
           dest.parentFile?.mkdirs()
+          var entryBytes = 0L
           FileOutputStream(dest).use { out ->
             while (true) {
               val len = zis.read(buffer)
               if (len <= 0) break
+              entryBytes += len
+              if (entryBytes > entryMaxBytes) {
+                throw IllegalArgumentException("备份文件体积超出安全限制：$safePath")
+              }
               totalBytes += len
               if (totalBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
                 throw IllegalArgumentException("备份包解压体积超出安全限制")
@@ -1156,18 +1212,50 @@ object BackupManager {
     }
   }
 
-  private fun readStreamBounded(input: InputStream, maxBytes: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    val buf = ByteArray(4096)
+  private fun maxBytesForArchiveEntry(safePath: String): Long = when {
+    safePath == "manifest.json" -> MAX_MANIFEST_BYTES.toLong()
+    safePath == "preferences.json" -> MAX_PREFERENCES_BYTES.toLong()
+    safePath == "library.json" -> MAX_LIBRARY_JSON_BYTES.toLong()
+    safePath.startsWith("chapters/") && safePath.endsWith(".json") -> MAX_CHAPTERS_JSON_BYTES.toLong()
+    safePath.startsWith("assets/covers/") -> MAX_COVER_IMAGE_BYTES.toLong()
+    else -> MAX_TOTAL_UNCOMPRESSED_BYTES
+  }
+
+  private fun readFileBytesBounded(file: File, maxBytes: Int, label: String): ByteArray {
+    if (file.length() > maxBytes.toLong()) {
+      throw IllegalArgumentException("${label}体积超出安全限制")
+    }
+    return FileInputStream(file).use { input ->
+      readStreamBounded(input, maxBytes, "${label}体积超出安全限制")
+    }
+  }
+
+  private fun readFileTextBounded(file: File, maxBytes: Int, label: String): String {
+    return readFileBytesBounded(file, maxBytes, label).toString(Charsets.UTF_8)
+  }
+
+  private fun readStreamBounded(
+    input: InputStream,
+    maxBytes: Int,
+    errorMessage: String = "备份文件体积超出安全限制"
+  ): ByteArray {
+    val chunks = ArrayList<ByteArray>()
+    val buf = ByteArray(16 * 1024)
     var total = 0
     while (true) {
       val len = input.read(buf)
       if (len <= 0) break
       total += len
-      if (total > maxBytes) throw IllegalArgumentException("清单文件体积异常")
-      out.write(buf, 0, len)
+      if (total > maxBytes) throw IllegalArgumentException(errorMessage)
+      chunks.add(buf.copyOf(len))
     }
-    return out.toByteArray()
+    val result = ByteArray(total)
+    var offset = 0
+    for (chunk in chunks) {
+      System.arraycopy(chunk, 0, result, offset, chunk.size)
+      offset += chunk.size
+    }
+    return result
   }
 
   private fun safeRelativeEntryPath(raw: String): String? {

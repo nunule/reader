@@ -31,6 +31,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,10 +41,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -57,6 +60,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -103,9 +108,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import com.example.ui.components.AccessibleColorSwatchRow
+import com.example.ui.components.AccessibleSelectableCard
 import com.example.ui.components.AccessibleSlider
 import com.example.ui.components.AccessibleSwitchRow
 import com.example.ui.components.ColorSwatchOption
+import com.example.ui.components.SelectableCardMode
+import com.example.ui.components.liveStatus
+import com.example.ui.components.semanticHeading
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
@@ -150,8 +159,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -736,11 +748,33 @@ fun ReaderScreen(
   val highlightParagraphActionLabel = stringResource(R.string.a11y_reader_highlight_paragraph)
   val autoReadBarDescription = stringResource(R.string.a11y_reader_autoread_bar)
 
+  var prevAutoReading by remember { mutableStateOf(isAutoReading) }
+  var prevAutoReadPaused by remember { mutableStateOf(isAutoReadPaused) }
+  var autoReadLiveAnnouncement by remember { mutableStateOf("") }
+
+  LaunchedEffect(isAutoReading, isAutoReadPaused) {
+    if (isAutoReading != prevAutoReading) {
+      autoReadLiveAnnouncement = if (isAutoReading) "已开启自动阅读" else "已停止自动阅读"
+    } else if (isAutoReading && isAutoReadPaused != prevAutoReadPaused) {
+      autoReadLiveAnnouncement = if (isAutoReadPaused) "已暂停自动阅读" else "已继续自动阅读"
+    }
+    prevAutoReading = isAutoReading
+    prevAutoReadPaused = isAutoReadPaused
+  }
+
   Box(
     modifier = modifier
       .fillMaxSize()
       .background(settings.theme.backgroundColor)
   ) {
+    // Mounted polite live region for discrete auto-read state transitions
+    Box(
+      modifier = Modifier
+        .size(1.dp)
+        .liveStatus(LiveRegionMode.Polite)
+        .semantics { contentDescription = autoReadLiveAnnouncement }
+        .testTag("reader_autoread_live_status")
+    )
     if (isComicBook) {
       ComicReaderView(
         book = book,
@@ -961,7 +995,9 @@ fun ReaderScreen(
               text = AnnotatedString(displayChapterTitle),
               style = titleStyleScroll,
               isDarkTheme = readerRenderSettings.theme.isDark,
-              modifier = Modifier.padding(bottom = 18.dp)
+              modifier = Modifier
+                .padding(bottom = 18.dp)
+                .semanticHeading()
             )
           }
 
@@ -1431,18 +1467,30 @@ fun ReaderScreen(
                 if (settings.dialogueHighlightEnabled) settings.dialogueColor.copy(alpha = 0.14f)
                 else Color.Transparent
               )
-              .clickable {
-                viewModel.updateReaderSettings {
-                  it.copy(dialogueHighlightEnabled = !it.dialogueHighlightEnabled)
+              .then(
+                if (settings.dialogueHighlightEnabled) {
+                  Modifier.border(1.dp, settings.dialogueColor, CircleShape)
+                } else {
+                  Modifier
                 }
-              }
+              )
+              .semantics { contentDescription = "对话高亮开关" }
+              .toggleable(
+                value = settings.dialogueHighlightEnabled,
+                role = Role.Switch,
+                onValueChange = { enabled ->
+                  viewModel.updateReaderSettings {
+                    it.copy(dialogueHighlightEnabled = enabled)
+                  }
+                }
+              )
               .padding(horizontal = 8.dp, vertical = 6.dp)
               .testTag("toggle_dialogue_button"),
             contentAlignment = Alignment.Center
           ) {
             Icon(
               Icons.Default.FormatColorText,
-              contentDescription = "对话高亮开关",
+              contentDescription = null,
               tint = if (settings.dialogueHighlightEnabled) settings.dialogueColor else MaterialTheme.colorScheme.onSurfaceVariant,
               modifier = Modifier.size(18.dp)
             )
@@ -1881,7 +1929,9 @@ fun ReaderSettingsSheetContent(
       style = MaterialTheme.typography.titleMedium,
       fontWeight = FontWeight.SemiBold,
       color = MaterialTheme.colorScheme.onSurface,
-      modifier = Modifier.padding(bottom = 12.dp)
+      modifier = Modifier
+        .padding(bottom = 12.dp)
+        .semanticHeading()
     )
 
     // Unified fully-rounded capsule tab bar with smooth gliding indicator
@@ -2022,36 +2072,39 @@ fun ReaderSettingsSheetContent(
                 CustomFontLoader.resolveEntry(fontEntry)
               }
               val selected = settings.selectedFontId == fontEntry.id
-              InputChip(
-                selected = selected,
-                onClick = { onUpdateSettings { it.copy(selectedFontId = fontEntry.id) } },
-                shape = CircleShape,
-                label = {
-                  Text(
-                    text = fontEntry.displayName,
-                    fontSize = 12.sp,
-                    fontFamily = entryFamily,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                InputChip(
+                  selected = selected,
+                  onClick = { onUpdateSettings { it.copy(selectedFontId = fontEntry.id) } },
+                  shape = CircleShape,
+                  label = {
+                    Text(
+                      text = fontEntry.displayName,
+                      fontSize = 12.sp,
+                      fontFamily = entryFamily,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                    )
+                  },
+                  colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                    selectedContainerColor = accent,
+                    selectedLabelColor = onAccent
                   )
-                },
-                trailingIcon = {
+                )
+                IconButton(
+                  onClick = { onDeleteCustomFont(fontEntry) },
+                  modifier = Modifier.testTag("delete_custom_font_${fontEntry.id}")
+                ) {
                   Icon(
                     Icons.Default.Close,
                     contentDescription = "删除字体 ${fontEntry.displayName}",
-                    tint = if (selected) onAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                      .size(16.dp)
-                      .clickable { onDeleteCustomFont(fontEntry) }
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
                   )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                  containerColor = MaterialTheme.colorScheme.surface,
-                  labelColor = MaterialTheme.colorScheme.onSurface,
-                  selectedContainerColor = accent,
-                  selectedLabelColor = onAccent
-                )
-              )
+                }
+              }
             }
 
             item(key = "import_font_action") {
@@ -2418,46 +2471,58 @@ fun ReaderSettingsSheetContent(
           Spacer(modifier = Modifier.height(10.dp))
 
           // Apple Books style mini paper preview cards
-          LazyRow(
+          Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState())
+              .selectableGroup()
           ) {
-            items(ReaderTheme.entries.toTypedArray()) { theme ->
+            ReaderTheme.entries.forEach { theme ->
               val selected = settings.theme == theme
-              Surface(
-                color = theme.backgroundColor,
+              AccessibleSelectableCard(
+                selected = selected,
+                onClick = { onUpdateSettings { it.copy(theme = theme) } },
+                mode = SelectableCardMode.SINGLE_RADIO,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(
-                  width = if (selected) 2.dp else 0.5.dp,
-                  color = if (selected) accent else hairline
-                ),
-                modifier = Modifier
-                  .width(86.dp)
-                  .height(92.dp)
-                  .clip(RoundedCornerShape(14.dp))
-                  .clickable { onUpdateSettings { it.copy(theme = theme) } }
-                  .testTag("reader_theme_${theme.name.lowercase()}")
+                containerColor = theme.backgroundColor,
+                borderColor = if (selected) accent else hairline,
+                selectedBorderWidth = 2.dp,
+                unselectedBorderWidth = 0.5.dp,
+                testTag = "reader_theme_${theme.name.lowercase()}",
+                modifier = Modifier.defaultMinSize(minWidth = 86.dp, minHeight = 92.dp)
               ) {
                 Column(
-                  modifier = Modifier
-                    .fillMaxSize()
-                    .padding(10.dp),
-                  verticalArrangement = Arrangement.SpaceBetween,
+                  modifier = Modifier.padding(10.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
                   horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                  Text(
-                    text = "Aa",
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = theme.textColor
-                  )
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                  ) {
+                    Text(
+                      text = "Aa",
+                      fontFamily = FontFamily.Serif,
+                      fontSize = 24.sp,
+                      fontWeight = FontWeight.SemiBold,
+                      color = theme.textColor
+                    )
+                    if (selected) {
+                      Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(15.dp)
+                      )
+                    }
+                  }
                   Text(
                     text = theme.label,
                     fontSize = 11.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     color = theme.textColor.copy(alpha = 0.8f),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                   )
                 }
@@ -2736,6 +2801,7 @@ fun ReaderSettingsSheetContent(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
               .fillMaxWidth()
+              .selectableGroup()
               .testTag("page_turn_mode_row")
           ) {
             modeRows.forEach { rowModes ->
@@ -2745,18 +2811,17 @@ fun ReaderSettingsSheetContent(
               ) {
                 rowModes.forEach { mode ->
                   val selected = settings.pageTurnMode == mode
-                  Surface(
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surface,
+                  AccessibleSelectableCard(
+                    selected = selected,
+                    onClick = { onUpdateSettings { it.copy(pageTurnMode = mode) } },
+                    mode = SelectableCardMode.SINGLE_RADIO,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(
-                      width = if (selected) 1.5.dp else 0.5.dp,
-                      color = if (selected) accent else hairline
-                    ),
-                    modifier = Modifier
-                      .weight(1f)
-                      .clip(RoundedCornerShape(14.dp))
-                      .clickable { onUpdateSettings { it.copy(pageTurnMode = mode) } }
-                      .testTag("page_turn_mode_${mode.name.lowercase()}")
+                    containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surface,
+                    borderColor = if (selected) accent else hairline,
+                    selectedBorderWidth = 1.5.dp,
+                    unselectedBorderWidth = 0.5.dp,
+                    testTag = "page_turn_mode_${mode.name.lowercase()}",
+                    modifier = Modifier.weight(1f)
                   ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)) {
                       Row(
@@ -2840,22 +2905,23 @@ fun ReaderSettingsSheetContent(
             Spacer(modifier = Modifier.height(8.dp))
             Column(
               verticalArrangement = Arrangement.spacedBy(8.dp),
-              modifier = Modifier.fillMaxWidth()
+              modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup()
             ) {
               TapZonePreset.entries.forEach { preset ->
                 val selected = settings.tapZonePreset == preset
-                Surface(
-                  color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surface,
+                AccessibleSelectableCard(
+                  selected = selected,
+                  onClick = { onUpdateSettings { it.copy(tapZonePreset = preset) } },
+                  mode = SelectableCardMode.SINGLE_RADIO,
                   shape = RoundedCornerShape(14.dp),
-                  border = BorderStroke(
-                    width = if (selected) 1.5.dp else 0.5.dp,
-                    color = if (selected) accent else hairline
-                  ),
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onUpdateSettings { it.copy(tapZonePreset = preset) } }
-                    .testTag("tap_zone_preset_${preset.name.lowercase()}")
+                  containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surface,
+                  borderColor = if (selected) accent else hairline,
+                  selectedBorderWidth = 1.5.dp,
+                  unselectedBorderWidth = 0.5.dp,
+                  testTag = "tap_zone_preset_${preset.name.lowercase()}",
+                  modifier = Modifier.fillMaxWidth()
                 ) {
                   Row(
                     modifier = Modifier
@@ -2997,6 +3063,7 @@ fun ReaderSettingsSheetContent(
               OutlinedTextField(
                 value = newSpeakerName,
                 onValueChange = { newSpeakerName = it },
+                label = { Text("角色名称") },
                 placeholder = { Text("例如：狐狸、小王子", fontSize = 12.sp) },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
@@ -3319,7 +3386,8 @@ fun TocBottomSheetContent(
           fontWeight = FontWeight.SemiBold,
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 1,
-          overflow = TextOverflow.Ellipsis
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.semanticHeading()
         )
         Text(
           text = "共 ${chapters.size} 章 · 当前第 ${(currentChapterIndex + 1).coerceAtMost(chapters.size.coerceAtLeast(1))} 章",
@@ -3431,6 +3499,8 @@ fun TocBottomSheetContent(
                 Column(
                   modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .semantics { selected = isCurrent }
                     .clickable { onSelectChapter(originalIndex) }
                     .background(if (isCurrent) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f) else Color.Transparent)
                 ) {

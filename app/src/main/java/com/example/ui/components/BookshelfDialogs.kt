@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -87,7 +89,12 @@ fun ShelfGroupManagerDialog(
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(20.dp))
         Spacer(modifier = Modifier.width(8.dp))
-        Text("管理书架分组", fontWeight = FontWeight.SemiBold, fontFamily = PlusJakartaSansFontFamily)
+        Text(
+          text = "管理书架分组",
+          fontWeight = FontWeight.SemiBold,
+          fontFamily = PlusJakartaSansFontFamily,
+          modifier = Modifier.semanticHeading()
+        )
       }
     },
     text = {
@@ -105,6 +112,7 @@ fun ShelfGroupManagerDialog(
           OutlinedTextField(
             value = newGroupName,
             onValueChange = { if (it.length <= 16) newGroupName = it },
+            label = { Text("新建分组名称") },
             placeholder = { Text("新建分组名称", fontSize = 13.sp) },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
@@ -225,7 +233,7 @@ fun ShelfGroupManagerDialog(
       onDismissRequest = { renamingTarget = null },
       shape = RoundedCornerShape(20.dp),
       containerColor = MaterialTheme.colorScheme.surface,
-      title = { Text("重命名分组", fontWeight = FontWeight.SemiBold) },
+      title = { Text("重命名分组", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading()) },
       text = {
         OutlinedTextField(
           value = renameInput,
@@ -284,7 +292,12 @@ fun EditBookMetadataDialog(
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(8.dp))
-        Text("编辑书籍信息", fontWeight = FontWeight.SemiBold, fontFamily = PlusJakartaSansFontFamily)
+        Text(
+          text = "编辑书籍信息",
+          fontWeight = FontWeight.SemiBold,
+          fontFamily = PlusJakartaSansFontFamily,
+          modifier = Modifier.semanticHeading()
+        )
       }
     },
     text = {
@@ -392,7 +405,7 @@ fun BatchMoveGroupDialog(
     shape = RoundedCornerShape(22.dp),
     containerColor = MaterialTheme.colorScheme.surface,
     title = {
-      Text("移动 $selectedCount 本书至分组", fontWeight = FontWeight.SemiBold)
+      Text("移动 $selectedCount 本书至分组", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading())
     },
     text = {
       Column(
@@ -406,12 +419,11 @@ fun BatchMoveGroupDialog(
           verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
           targets.forEach { group ->
-            FilterChip(
-              selected = false,
+            AssistChip(
               onClick = { onSelectGroup(group) },
               label = { Text(group, fontSize = 12.sp) },
               shape = CircleShape,
-              colors = FilterChipDefaults.filterChipColors(
+              colors = AssistChipDefaults.assistChipColors(
                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 labelColor = MaterialTheme.colorScheme.onSurface
               ),
@@ -430,6 +442,7 @@ fun BatchMoveGroupDialog(
           OutlinedTextField(
             value = customName,
             onValueChange = { if (it.length <= 16) customName = it },
+            label = { Text("新分组名称") },
             placeholder = { Text("或输入新分组名", fontSize = 13.sp) },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),

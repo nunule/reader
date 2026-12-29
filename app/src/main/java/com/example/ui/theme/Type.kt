@@ -10,7 +10,11 @@ import com.example.R
 
 // Modern UI display font
 val PlusJakartaSansFontFamily = FontFamily(
-  Font(R.font.plus_jakarta_sans, FontWeight.Normal)
+  Font(R.font.plus_jakarta_sans, FontWeight.Normal),
+  Font(R.font.plus_jakarta_sans, FontWeight.Medium),
+  Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
+  Font(R.font.plus_jakarta_sans, FontWeight.Bold),
+  Font(R.font.plus_jakarta_sans, FontWeight.ExtraBold)
 )
 
 val Typography = Typography(
@@ -28,12 +32,33 @@ val Typography = Typography(
     lineHeight = 36.sp,
     letterSpacing = (-0.25).sp
   ),
+  displaySmall = TextStyle(
+    fontFamily = PlusJakartaSansFontFamily,
+    fontWeight = FontWeight.Bold,
+    fontSize = 24.sp,
+    lineHeight = 32.sp,
+    letterSpacing = (-0.2).sp
+  ),
+  headlineLarge = TextStyle(
+    fontFamily = PlusJakartaSansFontFamily,
+    fontWeight = FontWeight.Bold,
+    fontSize = 26.sp,
+    lineHeight = 34.sp,
+    letterSpacing = (-0.3).sp
+  ),
   headlineMedium = TextStyle(
     fontFamily = PlusJakartaSansFontFamily,
     fontWeight = FontWeight.Bold,
     fontSize = 22.sp,
     lineHeight = 28.sp,
     letterSpacing = (-0.2).sp
+  ),
+  headlineSmall = TextStyle(
+    fontFamily = PlusJakartaSansFontFamily,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 20.sp,
+    lineHeight = 26.sp,
+    letterSpacing = (-0.15).sp
   ),
   titleLarge = TextStyle(
     fontFamily = PlusJakartaSansFontFamily,
@@ -49,6 +74,13 @@ val Typography = Typography(
     lineHeight = 22.sp,
     letterSpacing = 0.sp
   ),
+  titleSmall = TextStyle(
+    fontFamily = PlusJakartaSansFontFamily,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 14.sp,
+    lineHeight = 20.sp,
+    letterSpacing = 0.1.sp
+  ),
   bodyLarge = TextStyle(
     fontFamily = FontFamily.Default,
     fontWeight = FontWeight.Normal,
@@ -62,6 +94,13 @@ val Typography = Typography(
     fontSize = 14.sp,
     lineHeight = 20.sp,
     letterSpacing = 0.15.sp
+  ),
+  bodySmall = TextStyle(
+    fontFamily = FontFamily.Default,
+    fontWeight = FontWeight.Normal,
+    fontSize = 12.sp,
+    lineHeight = 18.sp,
+    letterSpacing = 0.2.sp
   ),
   labelLarge = TextStyle(
     fontFamily = PlusJakartaSansFontFamily,

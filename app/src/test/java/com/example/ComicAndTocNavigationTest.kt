@@ -3,6 +3,8 @@ package com.example
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import com.example.parser.PdfPageBitmapCache
+import com.example.parser.PdfRendererSession
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -558,5 +560,122 @@ class ComicAndTocNavigationTest {
     val restoredPdfFile = File(extractedPdfPages[0].first)
     assertTrue("Restored PDF file must exist on disk", restoredPdfFile.exists())
     assertArrayEquals(fakePdfPayload, restoredPdfFile.readBytes())
+  }
+
+  private fun createFakePdfFile(file: File, pageCount: Int) {
+    file.writeText("%PDF-1.4\n%pages=$pageCount\n%%EOF")
+  }
+
+  private fun installFakePdfSessionFactory(closedSessions: MutableList<String>): Unit {
+    PdfPageBitmapCache.sessionFactory = { file ->
+      val text = file.readText()
+      val pages = Regex("%pages=(\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+      object : PdfRendererSession {
+        @Volatile
+        private var closed = false
+        override val pageCount: Int = pages
+
+        override fun renderPageBitmap(pageIndex: Int, targetWidthPx: Int): Bitmap? {
+          check(!closed) { "Attempted to render from a closed PdfRendererSession" }
+          if (pageIndex !in 0 until pageCount) return null
+          return Bitmap.createBitmap(64, 96, Bitmap.Config.ARGB_8888)
+        }
+
+        override fun close() {
+          if (!closed) {
+            closed = true
+            closedSessions.add(file.name)
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `pdf page bitmap cache reuses pooled PdfRenderer across pages and cleans up on evict and clearAll`() {
+    val pdfDir = File(tempDir, "pdf_pool_test").apply { mkdirs() }
+    val pdfA = File(pdfDir, "book_a.pdf")
+    createFakePdfFile(pdfA, pageCount = 6)
+
+    val closedSessions = mutableListOf<String>()
+    PdfPageBitmapCache.clearAll()
+    PdfPageBitmapCache.configureAllowedRoot(pdfDir)
+    PdfPageBitmapCache.resetPoolStatsForTest()
+    installFakePdfSessionFactory(closedSessions)
+    try {
+      // Render 4 distinct pages from the same PDF: should open PdfRenderer exactly once!
+      for (pageIdx in 0 until 4) {
+        val rendered = PdfPageBitmapCache.renderPage(pdfA.absolutePath, pageIndex = pageIdx, targetWidthPx = 320, allowedRoot = pdfDir)
+        assertNotNull("Page $pageIdx should render cleanly", rendered)
+      }
+      assertEquals("Multiple pages from one PDF must reuse a single open PdfRenderer", 1, PdfPageBitmapCache.totalRendererOpenCount())
+      assertEquals(1, PdfPageBitmapCache.pooledRendererCount())
+      assertEquals(0, PdfPageBitmapCache.totalRendererCloseCount())
+
+      // evictFile must close and remove the pooled handle
+      PdfPageBitmapCache.evictFile(pdfA.absolutePath)
+      assertEquals(0, PdfPageBitmapCache.pooledRendererCount())
+      assertEquals(1, PdfPageBitmapCache.totalRendererCloseCount())
+      assertEquals(listOf("book_a.pdf"), closedSessions)
+
+      // Opening 4 distinct PDFs must evict the least-recently-used handle to respect pool capacity (<= 3)
+      val pdfs = (1..4).map { idx ->
+        File(pdfDir, "lru_$idx.pdf").also { createFakePdfFile(it, pageCount = 2) }
+      }
+      PdfPageBitmapCache.resetPoolStatsForTest()
+      pdfs.forEach { file ->
+        assertNotNull(PdfPageBitmapCache.renderPage(file.absolutePath, pageIndex = 0, targetWidthPx = 320, allowedRoot = pdfDir))
+      }
+      assertEquals(4, PdfPageBitmapCache.totalRendererOpenCount())
+      assertTrue("Pooled renderers must stay bounded at <= 3", PdfPageBitmapCache.pooledRendererCount() <= 3)
+      assertEquals(1, PdfPageBitmapCache.totalRendererCloseCount())
+
+      // clearAll must close all remaining pooled handles
+      PdfPageBitmapCache.clearAll()
+      assertEquals(0, PdfPageBitmapCache.pooledRendererCount())
+      assertEquals(PdfPageBitmapCache.totalRendererOpenCount(), PdfPageBitmapCache.totalRendererCloseCount())
+    } finally {
+      PdfPageBitmapCache.clearAll()
+      PdfPageBitmapCache.resetSessionFactoryForTest()
+      PdfPageBitmapCache.configureAllowedRoot(null)
+    }
+  }
+
+  @Test
+  fun `pdf page bitmap cache invalidates pooled renderer when file is replaced or deleted`() {
+    val pdfDir = File(tempDir, "pdf_invalidation_test").apply { mkdirs() }
+    val pdfFile = File(pdfDir, "mutable.pdf")
+    createFakePdfFile(pdfFile, pageCount = 2)
+
+    val closedSessions = mutableListOf<String>()
+    PdfPageBitmapCache.clearAll()
+    PdfPageBitmapCache.configureAllowedRoot(pdfDir)
+    PdfPageBitmapCache.resetPoolStatsForTest()
+    installFakePdfSessionFactory(closedSessions)
+    try {
+      assertNotNull(PdfPageBitmapCache.renderPage(pdfFile.absolutePath, pageIndex = 0, targetWidthPx = 320, allowedRoot = pdfDir))
+      assertEquals(1, PdfPageBitmapCache.totalRendererOpenCount())
+      assertEquals(1, PdfPageBitmapCache.pooledRendererCount())
+
+      // Replace file with a different page count/size and modified timestamp
+      createFakePdfFile(pdfFile, pageCount = 12)
+      pdfFile.setLastModified(pdfFile.lastModified() + 5_000L)
+
+      assertNotNull(PdfPageBitmapCache.renderPage(pdfFile.absolutePath, pageIndex = 3, targetWidthPx = 320, allowedRoot = pdfDir))
+      assertEquals("Replacing file metadata must reopen a fresh PdfRenderer", 2, PdfPageBitmapCache.totalRendererOpenCount())
+      assertEquals("Stale handle must be closed on replacement", 1, PdfPageBitmapCache.totalRendererCloseCount())
+      assertEquals(1, PdfPageBitmapCache.pooledRendererCount())
+
+      // Delete file -> rendering must return null and close/evict the pooled handle
+      assertTrue(pdfFile.delete())
+      val deletedRender = PdfPageBitmapCache.renderPage(pdfFile.absolutePath, pageIndex = 1, targetWidthPx = 320, allowedRoot = pdfDir)
+      assertEquals(null, deletedRender)
+      assertEquals(0, PdfPageBitmapCache.pooledRendererCount())
+      assertEquals(2, PdfPageBitmapCache.totalRendererCloseCount())
+    } finally {
+      PdfPageBitmapCache.clearAll()
+      PdfPageBitmapCache.resetSessionFactoryForTest()
+      PdfPageBitmapCache.configureAllowedRoot(null)
+    }
   }
 }

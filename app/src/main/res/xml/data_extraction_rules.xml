@@ -5,15 +5,23 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="sharedpref" path="privacy_lock_prefs.xml" />
+        <exclude domain="sharedpref" path="reader_life_prefs.xml" />
+        <exclude domain="database" path="readerlife_database" />
+        <exclude domain="database" path="readerlife_database-wal" />
+        <exclude domain="database" path="readerlife_database-shm" />
+        <exclude domain="file" path="epub_images" />
+        <exclude domain="file" path="pdf_books" />
+        <exclude domain="file" path="book_covers" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="privacy_lock_prefs.xml" />
+        <exclude domain="sharedpref" path="reader_life_prefs.xml" />
+        <exclude domain="database" path="readerlife_database" />
+        <exclude domain="database" path="readerlife_database-wal" />
+        <exclude domain="database" path="readerlife_database-shm" />
+        <exclude domain="file" path="epub_images" />
+        <exclude domain="file" path="pdf_books" />
+        <exclude domain="file" path="book_covers" />
     </device-transfer>
-    -->
 </data-extraction-rules>

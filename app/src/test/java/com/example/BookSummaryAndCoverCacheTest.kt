@@ -4,11 +4,15 @@ import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.backup.BackupManager
@@ -38,8 +42,10 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -519,5 +525,119 @@ class BookSummaryAndCoverCacheTest {
 
     assertTrue("BookCoverView must load and decode cover off the main thread", ranOffMainThread.get())
     composeTestRule.onNodeWithContentDescription("三体").assertIsDisplayed()
+  }
+
+  @Test
+  fun `BookCoverCache downsamples high-res covers with power-of-two inSampleSize and cuts bitmap memory`() {
+    assertEquals(1, BookCoverCache.calculateInSampleSize(16, 24, 300, 450))
+    assertEquals(2, BookCoverCache.calculateInSampleSize(1200, 1800, 315, 456))
+    assertEquals(4, BookCoverCache.calculateInSampleSize(1200, 1800, 300, 450))
+    assertEquals(8, BookCoverCache.calculateInSampleSize(2400, 3600, 300, 450))
+    assertEquals(1, BookCoverCache.calculateInSampleSize(0, 0, 300, 450))
+
+    val highResWidth = 800
+    val highResHeight = 1200
+    val highResBytes = createValidPngBytes(width = highResWidth, height = highResHeight, color = 0xFF446688.toInt())
+    val fullResBytesCount = highResWidth.toLong() * highResHeight.toLong() * 4L
+
+    val cacheKey = BookCoverCache.buildContentCacheKey(
+      bookId = 101L,
+      bytes = highResBytes,
+      targetWidthPx = 200,
+      targetHeightPx = 300
+    )
+    val decoded = BookCoverCache.decodeCoverBitmap(
+      cacheKey = cacheKey,
+      bytes = highResBytes,
+      targetWidthPx = 200,
+      targetHeightPx = 300
+    )
+    assertNotNull(decoded)
+    decoded!!
+
+    assertTrue("Decoded width (${decoded.width}) should be downsampled below $highResWidth", decoded.width <= 400)
+    assertTrue("Decoded height (${decoded.height}) should be downsampled below $highResHeight", decoded.height <= 600)
+    val decodedBytesCount = decoded.width.toLong() * decoded.height.toLong() * 4L
+    assertTrue(
+      "Downsampled bitmap bytes ($decodedBytesCount) should be at most 25% of full-res ($fullResBytesCount)",
+      decodedBytesCount <= fullResBytesCount / 4L
+    )
+  }
+
+  @Test
+  fun `BookCoverCache hits across fresh ByteArray copies misses on changed bytes and ignores corrupt data`() {
+    val coverA1 = createValidPngBytes(width = 32, height = 48, color = 0xFF112233.toInt())
+    val coverA2 = coverA1.copyOf() // distinct JVM reference, identical content
+    val coverB = createValidPngBytes(width = 32, height = 48, color = 0xFF994422.toInt())
+
+    val keyA1 = BookCoverCache.buildContentCacheKey(bookId = 7L, bytes = coverA1, targetWidthPx = 200, targetHeightPx = 300)
+    val keyA2 = BookCoverCache.buildContentCacheKey(bookId = 7L, bytes = coverA2, targetWidthPx = 200, targetHeightPx = 300)
+    val keyB = BookCoverCache.buildContentCacheKey(bookId = 7L, bytes = coverB, targetWidthPx = 200, targetHeightPx = 300)
+
+    assertEquals("Fresh ByteArray copy with identical bytes must produce same cache key", keyA1, keyA2)
+    assertNotEquals("Modified cover bytes for same bookId must produce different cache key", keyA1, keyB)
+
+    val firstDecoded = BookCoverCache.decodeCoverBitmap(keyA1, coverA1, 200, 300)
+    assertNotNull(firstDecoded)
+    val secondDecoded = BookCoverCache.decodeCoverBitmap(keyA2, coverA2, 200, 300)
+    assertSame("Identical bytes in a fresh ByteArray must hit the cached ImageBitmap", firstDecoded, secondDecoded)
+
+    assertNull("Changed cover bytes must miss cache before decode", BookCoverCache.getCached(keyB))
+    val updatedDecoded = BookCoverCache.decodeCoverBitmap(keyB, coverB, 200, 300)
+    assertNotNull(updatedDecoded)
+    assertNotEquals(firstDecoded, updatedDecoded)
+
+    // Evicting bookId must also clear content-keyed entries for that bookId
+    BookCoverCache.evict(7L)
+    assertNull(BookCoverCache.getCached(keyA1))
+    assertNull(BookCoverCache.getCached(keyB))
+
+    // Empty bytes and failing loaders must return null without caching failures
+    assertNull(BookCoverCache.decodeCoverBitmap("empty-key", ByteArray(0), 200, 300))
+    assertNull(BookCoverCache.getCached("empty-key"))
+    val failedLoad = runBlocking(Dispatchers.Default) {
+      BookCoverCache.getOrLoad(8L) { throw IllegalStateException("Simulated corrupt stream") }
+    }
+    assertNull(failedLoad)
+    assertNull(BookCoverCache.get(8L))
+  }
+
+  @Test
+  fun `BookCoverView BookEntity overload decodes downsampled cover off main thread and caches by content`() {
+    val coverBytes = createValidPngBytes(width = 640, height = 960, color = 0xFF225588.toInt())
+    var entity by mutableStateOf(
+      BookEntity(
+        id = 77L,
+        title = "百年孤独",
+        author = "加西亚·马尔克斯",
+        format = "EPUB",
+        coverColorHex = "#1E293B",
+        coverPattern = "CLASSIC",
+        coverImageData = coverBytes
+      )
+    )
+
+    composeTestRule.setContent {
+      ReaderLifeTheme {
+        BookCoverView(
+          book = entity,
+          width = 105.dp,
+          height = 152.dp
+        )
+      }
+    }
+
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      BookCoverCache.size() > 0
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithContentDescription("百年孤独").assertIsDisplayed()
+
+    val sizeAfterFirstLoad = BookCoverCache.size()
+    // Re-emit BookEntity with a fresh ByteArray copy of identical bytes -> must reuse existing cache entry
+    entity = entity.copy(coverImageData = coverBytes.copyOf())
+    composeTestRule.waitForIdle()
+    assertEquals(sizeAfterFirstLoad, BookCoverCache.size())
+    composeTestRule.onNodeWithContentDescription("百年孤独").assertIsDisplayed()
   }
 }

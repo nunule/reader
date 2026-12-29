@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -57,8 +58,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import com.example.ui.components.AccessibleRadioOptionRow
+import com.example.ui.components.AccessibleSegmentedControl
 import com.example.ui.components.AccessibleSwitchRow
 import com.example.ui.components.EditableRangeSlider
+import com.example.ui.components.ScrollableDialogContent
+import com.example.ui.components.liveStatus
+import com.example.ui.components.semanticHeading
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -80,6 +86,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,6 +115,7 @@ import com.example.preferences.PageTurnMode
 import com.example.preferences.ReaderTheme
 import com.example.preferences.SYSTEM_FONT_ID
 import com.example.ui.components.PinSetupDialog
+import com.example.ui.components.PinVerifyDialog
 import com.example.ui.components.UiStyleSelectorSection
 import com.example.ui.components.canUseSystemBiometrics
 import com.example.ui.theme.BrandCoral
@@ -138,6 +148,7 @@ fun SettingsScreen(
   var showFontDialog by remember { mutableStateOf(false) }
   var showPageTurnDialog by remember { mutableStateOf(false) }
   var showPinSetupDialog by remember { mutableStateOf(false) }
+  var showDisablePinDialog by remember { mutableStateOf(false) }
   var isChangingExistingPin by remember { mutableStateOf(false) }
 
   // Zero-permission SAF font picker
@@ -217,7 +228,8 @@ fun SettingsScreen(
             fontWeight = FontWeight.Bold,
             fontFamily = PlusJakartaSansFontFamily,
             letterSpacing = (-0.6).sp,
-            color = MaterialTheme.colorScheme.onBackground
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.semanticHeading()
           )
         },
         colors = TopAppBarDefaults.topAppBarColors(
@@ -456,53 +468,19 @@ fun SettingsScreen(
             }
             Spacer(modifier = Modifier.height(10.dp))
             // Appearance Mode Switcher (Pixel Material 3 Pill Bar vs Apple Segmented Control)
-            Surface(
-              color = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceVariant,
-              shape = if (pixelStyle) CircleShape else RoundedCornerShape(10.dp),
-              modifier = Modifier.fillMaxWidth()
-            ) {
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(if (pixelStyle) 4.dp else 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-              ) {
-                AppThemeMode.entries.forEach { mode ->
-                  val isSelected = settings.appThemeMode == mode
-                  val segShape = if (pixelStyle) CircleShape else RoundedCornerShape(8.dp)
-                  Surface(
-                    color = when {
-                      isSelected && pixelStyle -> MaterialTheme.colorScheme.secondaryContainer
-                      isSelected -> MaterialTheme.colorScheme.surface
-                      else -> Color.Transparent
-                    },
-                    shape = segShape,
-                    border = if (isSelected && !pixelStyle) BorderStroke(0.5.dp, hairline) else null,
-                    shadowElevation = if (isSelected && !pixelStyle) 1.dp else 0.dp,
-                    modifier = Modifier
-                      .weight(1f)
-                      .height(if (pixelStyle) 36.dp else 34.dp)
-                      .clip(segShape)
-                      .clickable {
-                        viewModel.updateReaderSettings { it.copy(appThemeMode = mode) }
-                      }
-                  ) {
-                    Box(contentAlignment = Alignment.Center) {
-                      Text(
-                        text = mode.label,
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = when {
-                          isSelected && pixelStyle -> MaterialTheme.colorScheme.onSecondaryContainer
-                          isSelected -> MaterialTheme.colorScheme.onSurface
-                          else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                      )
-                    }
-                  }
+            AccessibleSegmentedControl(
+              options = AppThemeMode.entries.map { it.label },
+              selectedIndex = AppThemeMode.entries.indexOf(settings.appThemeMode).coerceAtLeast(0),
+              onSelect = { index ->
+                AppThemeMode.entries.getOrNull(index)?.let { mode ->
+                  viewModel.updateReaderSettings { it.copy(appThemeMode = mode) }
                 }
-              }
-            }
+              },
+              pixelContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+              appleContainerCornerRadius = 10.dp,
+              appleItemCornerRadius = 8.dp,
+              fontFamily = null
+            )
           }
 
           HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = hairline)
@@ -637,7 +615,7 @@ fun SettingsScreen(
                 isChangingExistingPin = false
                 showPinSetupDialog = true
               } else {
-                viewModel.disablePrivacyLock()
+                showDisablePinDialog = true
               }
             }
           )
@@ -678,15 +656,29 @@ fun SettingsScreen(
     PinSetupDialog(
       title = if (isChangingExistingPin) "修改隐私密码" else "设置应用隐私密码",
       requireOldPin = isChangingExistingPin && lockConfig.hasPinConfigured,
-      onVerifyOldPin = { viewModel.verifyPrivacyPin(it) },
+      onVerifyOldPin = { viewModel.verifyPrivacyPinAsync(it).isSuccess },
+      onVerifyOldPinResult = { viewModel.verifyPrivacyPinAsync(it) },
+      lockoutUntilMillis = lockConfig.lockoutUntilMillis,
       onDismiss = { showPinSetupDialog = false },
       onConfirmNewPin = { newPin ->
-        viewModel.setPrivacyPinAndEnable(
+        viewModel.setPrivacyPinAndEnableAsync(
           newPin = newPin,
           enableBiometric = biometricsSupported
         )
         showPinSetupDialog = false
       }
+    )
+  }
+
+  if (showDisablePinDialog) {
+    PinVerifyDialog(
+      title = "验证密码以关闭隐私锁",
+      description = "请输入当前隐私密码以确认关闭应用隐私锁。",
+      confirmLabel = "确认关闭",
+      onVerifyPinResult = { pin -> viewModel.disablePrivacyLockAsync(pin) },
+      lockoutUntilMillis = lockConfig.lockoutUntilMillis,
+      onDismiss = { showDisablePinDialog = false },
+      onVerified = { showDisablePinDialog = false }
     )
   }
 
@@ -696,35 +688,30 @@ fun SettingsScreen(
       onDismissRequest = { showPaperDialog = false },
       shape = RoundedCornerShape(20.dp),
       containerColor = MaterialTheme.colorScheme.surface,
-      title = { Text("选择默认阅读纸张", fontWeight = FontWeight.SemiBold) },
+      title = { Text("选择默认阅读纸张", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading()) },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        ScrollableDialogContent(
+          modifier = Modifier.selectableGroup(),
+          verticalSpacing = 6.dp
+        ) {
           ReaderTheme.entries.forEach { theme ->
             val selected = settings.theme == theme
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                .clickable {
-                  viewModel.updateReaderSettings { it.copy(theme = theme) }
-                  showPaperDialog = false
-                }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Surface(
-                color = theme.backgroundColor,
-                shape = CircleShape,
-                border = BorderStroke(0.5.dp, hairline),
-                modifier = Modifier.size(22.dp)
-              ) {}
-              Spacer(modifier = Modifier.width(12.dp))
-              Text(theme.label, modifier = Modifier.weight(1f), fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-              if (selected) {
-                Icon(Icons.Default.Check, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+            AccessibleRadioOptionRow(
+              title = theme.label,
+              selected = selected,
+              onClick = {
+                viewModel.updateReaderSettings { it.copy(theme = theme) }
+                showPaperDialog = false
+              },
+              leadingContent = {
+                Surface(
+                  color = theme.backgroundColor,
+                  shape = CircleShape,
+                  border = BorderStroke(0.5.dp, hairline),
+                  modifier = Modifier.size(22.dp)
+                ) {}
               }
-            }
+            )
           }
         }
       },
@@ -740,31 +727,23 @@ fun SettingsScreen(
       onDismissRequest = { showPageTurnDialog = false },
       shape = RoundedCornerShape(20.dp),
       containerColor = MaterialTheme.colorScheme.surface,
-      title = { Text("选择默认翻页效果", fontWeight = FontWeight.SemiBold) },
+      title = { Text("选择默认翻页效果", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading()) },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        ScrollableDialogContent(
+          modifier = Modifier.selectableGroup(),
+          verticalSpacing = 6.dp
+        ) {
           PageTurnMode.entries.forEach { mode ->
             val selected = settings.pageTurnMode == mode
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                .clickable {
-                  viewModel.updateReaderSettings { it.copy(pageTurnMode = mode) }
-                  showPageTurnDialog = false
-                }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text(mode.label, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-                Text(mode.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            AccessibleRadioOptionRow(
+              title = mode.label,
+              subtitle = mode.description,
+              selected = selected,
+              onClick = {
+                viewModel.updateReaderSettings { it.copy(pageTurnMode = mode) }
+                showPageTurnDialog = false
               }
-              if (selected) {
-                Icon(Icons.Default.Check, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-              }
-            }
+            )
           }
         }
       },
@@ -780,54 +759,50 @@ fun SettingsScreen(
       onDismissRequest = { showFontDialog = false },
       shape = RoundedCornerShape(20.dp),
       containerColor = MaterialTheme.colorScheme.surface,
-      title = { Text("阅读字体管理", fontWeight = FontWeight.SemiBold) },
+      title = { Text("阅读字体管理", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading()) },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          val sysSelected = settings.selectedFontId == SYSTEM_FONT_ID
-          Row(
+        ScrollableDialogContent(verticalSpacing = 6.dp) {
+          Column(
             modifier = Modifier
               .fillMaxWidth()
-              .clip(RoundedCornerShape(12.dp))
-              .background(if (sysSelected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-              .clickable {
+              .selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            val sysSelected = settings.selectedFontId == SYSTEM_FONT_ID
+            AccessibleRadioOptionRow(
+              title = "系统自带",
+              selected = sysSelected,
+              onClick = {
                 viewModel.updateReaderSettings { it.copy(selectedFontId = SYSTEM_FONT_ID) }
                 showFontDialog = false
               }
-              .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Text("系统自带", modifier = Modifier.weight(1f), fontWeight = if (sysSelected) FontWeight.SemiBold else FontWeight.Normal)
-            if (sysSelected) {
-              Icon(Icons.Default.Check, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-            }
-          }
+            )
 
-          settings.customFonts.forEach { fontEntry ->
-            val selected = settings.selectedFontId == fontEntry.id
-            val entryFamily = remember(fontEntry.filePath) { CustomFontLoader.resolveEntry(fontEntry) }
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                .clickable {
-                  viewModel.updateReaderSettings { it.copy(selectedFontId = fontEntry.id) }
-                  showFontDialog = false
+            settings.customFonts.forEach { fontEntry ->
+              val selected = settings.selectedFontId == fontEntry.id
+              val entryFamily = remember(fontEntry.filePath) { CustomFontLoader.resolveEntry(fontEntry) }
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                AccessibleRadioOptionRow(
+                  title = fontEntry.displayName,
+                  titleFontFamily = entryFamily,
+                  selected = selected,
+                  onClick = {
+                    viewModel.updateReaderSettings { it.copy(selectedFontId = fontEntry.id) }
+                    showFontDialog = false
+                  },
+                  modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { viewModel.deleteCustomFont(fontEntry) }) {
+                  Icon(
+                    Icons.Default.Delete,
+                    contentDescription = "删除字体 ${fontEntry.displayName}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                  )
                 }
-                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Text(
-                text = fontEntry.displayName,
-                fontFamily = entryFamily,
-                modifier = Modifier.weight(1f),
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-              )
-              if (selected) {
-                Icon(Icons.Default.Check, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-              }
-              IconButton(onClick = { viewModel.deleteCustomFont(fontEntry) }) {
-                Icon(Icons.Default.Delete, contentDescription = "删除字体", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
               }
             }
           }
@@ -871,9 +846,16 @@ fun SettingsScreen(
       onDismissRequest = { showEditProfileDialog = false },
       shape = RoundedCornerShape(20.dp),
       containerColor = MaterialTheme.colorScheme.surface,
-      title = { Text("编辑读者名片", fontWeight = FontWeight.SemiBold, fontFamily = PlusJakartaSansFontFamily) },
+      title = {
+        Text(
+          text = "编辑读者名片",
+          fontWeight = FontWeight.SemiBold,
+          fontFamily = PlusJakartaSansFontFamily,
+          modifier = Modifier.semanticHeading()
+        )
+      },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ScrollableDialogContent(verticalSpacing = 12.dp) {
           OutlinedTextField(
             value = tempNickname,
             onValueChange = { tempNickname = it },
@@ -941,11 +923,16 @@ fun SettingsScreen(
             Text("阅", color = onAccent, fontSize = 17.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)
           }
           Spacer(modifier = Modifier.width(10.dp))
-          Text("ReaderLife", fontWeight = FontWeight.Bold, fontFamily = PlusJakartaSansFontFamily)
+          Text(
+            text = "ReaderLife",
+            fontWeight = FontWeight.Bold,
+            fontFamily = PlusJakartaSansFontFamily,
+            modifier = Modifier.semanticHeading()
+          )
         }
       },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ScrollableDialogContent(verticalSpacing = 8.dp) {
           Text("ReaderLife 是一款专注于本地沉浸阅读与全周期阅读数据统计的极简阅读器。", style = MaterialTheme.typography.bodyMedium)
           Spacer(modifier = Modifier.height(2.dp))
           Text("核心特性", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
@@ -1007,11 +994,12 @@ fun BackupRestoreConfirmDialog(
       Text(
         text = if (preview.isLegacyJson) "发现旧版 JSON 备份" else "确认恢复整包备份",
         fontWeight = FontWeight.SemiBold,
-        fontFamily = PlusJakartaSansFontFamily
+        fontFamily = PlusJakartaSansFontFamily,
+        modifier = Modifier.semanticHeading()
       )
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      ScrollableDialogContent(verticalSpacing = 10.dp) {
         // Backup content summary card
         Surface(
           color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -1059,74 +1047,41 @@ fun BackupRestoreConfirmDialog(
         }
 
         if (!preview.isLegacyJson) {
-          // Mode 1: Replace All
-          Surface(
-            color = if (selectedMode == RestoreMode.REPLACE_ALL) {
-              MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-            } else MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(
-              width = if (selectedMode == RestoreMode.REPLACE_ALL) 1.5.dp else 0.5.dp,
-              color = if (selectedMode == RestoreMode.REPLACE_ALL) accent else hairline
-            ),
+          Column(
             modifier = Modifier
               .fillMaxWidth()
-              .clip(RoundedCornerShape(14.dp))
-              .clickable { selectedMode = RestoreMode.REPLACE_ALL }
-              .testTag("restore_mode_replace")
+              .selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
           ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              RadioButton(
-                selected = selectedMode == RestoreMode.REPLACE_ALL,
-                onClick = { selectedMode = RestoreMode.REPLACE_ALL }
-              )
-              Column(modifier = Modifier.weight(1f)) {
-                Text("完整覆盖恢复（推荐）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                  "换机或重装后 100% 还原书库、进度、字体、水印与全部设置",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-              }
-            }
-          }
+            AccessibleRadioOptionRow(
+              title = "完整覆盖恢复（推荐）",
+              subtitle = "换机或重装后 100% 还原书库、进度、字体、水印与全部设置",
+              selected = selectedMode == RestoreMode.REPLACE_ALL,
+              onClick = { selectedMode = RestoreMode.REPLACE_ALL },
+              showRadioButton = true,
+              shape = RoundedCornerShape(14.dp),
+              selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+              unselectedContainerColor = MaterialTheme.colorScheme.surface,
+              selectedBorder = BorderStroke(1.5.dp, accent),
+              unselectedBorder = BorderStroke(0.5.dp, hairline),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+              testTag = "restore_mode_replace"
+            )
 
-          // Mode 2: Merge
-          Surface(
-            color = if (selectedMode == RestoreMode.MERGE) {
-              MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-            } else MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(
-              width = if (selectedMode == RestoreMode.MERGE) 1.5.dp else 0.5.dp,
-              color = if (selectedMode == RestoreMode.MERGE) accent else hairline
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(14.dp))
-              .clickable { selectedMode = RestoreMode.MERGE }
-              .testTag("restore_mode_merge")
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              RadioButton(
-                selected = selectedMode == RestoreMode.MERGE,
-                onClick = { selectedMode = RestoreMode.MERGE }
-              )
-              Column(modifier = Modifier.weight(1f)) {
-                Text("智能合并导入", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                  "保留当前书籍与设置，仅补充备份中的新书、书签、字体与统计",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-              }
-            }
+            AccessibleRadioOptionRow(
+              title = "智能合并导入",
+              subtitle = "保留当前书籍与设置，仅补充备份中的新书、书签、字体与统计",
+              selected = selectedMode == RestoreMode.MERGE,
+              onClick = { selectedMode = RestoreMode.MERGE },
+              showRadioButton = true,
+              shape = RoundedCornerShape(14.dp),
+              selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+              unselectedContainerColor = MaterialTheme.colorScheme.surface,
+              selectedBorder = BorderStroke(1.5.dp, accent),
+              unselectedBorder = BorderStroke(0.5.dp, hairline),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+              testTag = "restore_mode_merge"
+            )
           }
         }
       }
@@ -1182,25 +1137,36 @@ fun ModernSettingsActionRow(
       Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Spacer(modifier = Modifier.width(8.dp))
-    if (isLoading) {
-      CircularProgressIndicator(
-        modifier = Modifier.size(18.dp),
-        strokeWidth = 2.dp,
-        color = MaterialTheme.colorScheme.primary
-      )
-    } else {
-      val pixelStyle = isPixelStyle
-      Surface(
-        color = if (pixelStyle) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-        shape = CircleShape
-      ) {
-        Text(
-          text = badgeText,
-          style = MaterialTheme.typography.labelSmall,
-          color = if (pixelStyle) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-          fontWeight = FontWeight.SemiBold,
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+    Box(
+      modifier = Modifier
+        .liveStatus(LiveRegionMode.Polite)
+        .semantics {
+          if (isLoading) {
+            contentDescription = "$title 处理中"
+          }
+        },
+      contentAlignment = Alignment.Center
+    ) {
+      if (isLoading) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(18.dp),
+          strokeWidth = 2.dp,
+          color = MaterialTheme.colorScheme.primary
         )
+      } else {
+        val pixelStyle = isPixelStyle
+        Surface(
+          color = if (pixelStyle) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+          shape = CircleShape
+        ) {
+          Text(
+            text = badgeText,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (pixelStyle) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+          )
+        }
       }
     }
   }
@@ -1239,7 +1205,9 @@ fun ModernSettingsGroup(
       color = if (pixelStyle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
       fontFamily = PlusJakartaSansFontFamily,
       letterSpacing = 0.4.sp,
-      modifier = Modifier.padding(start = if (pixelStyle) 10.dp else 4.dp, bottom = 8.dp)
+      modifier = Modifier
+        .padding(start = if (pixelStyle) 10.dp else 4.dp, bottom = 8.dp)
+        .semanticHeading()
     )
     Card(
       modifier = Modifier.fillMaxWidth(),

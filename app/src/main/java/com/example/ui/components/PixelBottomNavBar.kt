@@ -29,7 +29,6 @@ import com.example.viewmodel.NavigationTab
 private data class PixelNavItem(
   val tab: NavigationTab,
   val label: String,
-  val contentDescription: String,
   val selectedIcon: ImageVector,
   val unselectedIcon: ImageVector,
   val testTag: String
@@ -39,7 +38,6 @@ private val PIXEL_NAV_ITEMS = listOf(
   PixelNavItem(
     tab = NavigationTab.BOOKSHELF,
     label = "书架",
-    contentDescription = "书架",
     selectedIcon = Icons.Default.MenuBook,
     unselectedIcon = Icons.Outlined.MenuBook,
     testTag = "nav_tab_bookshelf"
@@ -47,7 +45,6 @@ private val PIXEL_NAV_ITEMS = listOf(
   PixelNavItem(
     tab = NavigationTab.STATS,
     label = "阅读数据",
-    contentDescription = "统计",
     selectedIcon = Icons.Default.BarChart,
     unselectedIcon = Icons.Outlined.BarChart,
     testTag = "nav_tab_stats"
@@ -55,7 +52,6 @@ private val PIXEL_NAV_ITEMS = listOf(
   PixelNavItem(
     tab = NavigationTab.SETTINGS,
     label = "个人中心",
-    contentDescription = "设置",
     selectedIcon = Icons.Default.Person,
     unselectedIcon = Icons.Outlined.Person,
     testTag = "nav_tab_settings"
@@ -91,7 +87,7 @@ fun PixelBottomNavBar(
         icon = {
           Icon(
             imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-            contentDescription = item.contentDescription,
+            contentDescription = null,
             modifier = Modifier.size(23.dp)
           )
         },

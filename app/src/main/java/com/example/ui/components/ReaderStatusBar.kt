@@ -184,7 +184,7 @@ fun ReaderStatusBar(
       if (showBattery && batteryPercent >= 0) {
         Icon(
           imageVector = if (isCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd,
-          contentDescription = "电量 $batteryPercent%",
+          contentDescription = null,
           tint = statusIconColor,
           modifier = Modifier.size(12.dp)
         )

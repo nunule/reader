@@ -25,6 +25,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -525,10 +526,16 @@ class ReaderEssentialFeaturesTest {
     composeTestRule.onNodeWithTag("privacy_lock_error").assertIsDisplayed()
     assertFalse(unlocked)
 
-    // Enter correct 4-digit PIN (auto-unlocks)
+    // Enter correct 4-digit PIN: must NOT auto-unlock before explicit confirmation
     listOf("1", "2", "3", "4").forEach { digit ->
       composeTestRule.onNodeWithTag("pin_key_$digit").performClick()
     }
+    composeTestRule.waitForIdle()
+    assertFalse("PIN must not auto-unlock without explicit confirmation", unlocked)
+
+    // Explicit confirm unlocks
+    composeTestRule.onNodeWithTag("pin_confirm_button").performClick()
+    composeTestRule.waitForIdle()
     assertTrue(unlocked)
   }
 
@@ -558,11 +565,14 @@ class ReaderEssentialFeaturesTest {
     composeTestRule.onNodeWithTag("nav_tab_stats").assertDoesNotExist()
     composeTestRule.onNodeWithTag("nav_tab_settings").assertDoesNotExist()
 
-    // Unlock with configured PIN -> overlay disappears and background tabs mount
+    // Unlock with configured PIN via explicit confirm -> overlay disappears and background tabs mount
     listOf("2", "4", "6", "8").forEach { digit ->
       composeTestRule.onNodeWithTag("pin_key_$digit").performClick()
     }
-    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pin_confirm_button").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("privacy_lock_overlay").fetchSemanticsNodes().isEmpty()
+    }
     composeTestRule.onNodeWithTag("privacy_lock_overlay").assertDoesNotExist()
     composeTestRule.onNodeWithTag("nav_tab_bookshelf").assertIsDisplayed()
   }
@@ -652,12 +662,19 @@ class ReaderEssentialFeaturesTest {
     composeTestRule.onNodeWithTag("privacy_lock_error").assertTextEquals("密码不正确，请重试")
     assertFalse(unlocked)
 
-    // Enter correct 4-digit PIN via hardware keyboard (mix of top-row and NumPad) -> unlocks
+    // Enter correct 4-digit PIN via hardware keyboard (mix of top-row and NumPad):
+    // must NOT auto-unlock before pressing Enter
     overlay.performKeyInput {
       pressKey(Key.One)
       pressKey(Key.NumPad2)
       pressKey(Key.Three)
       pressKey(Key.NumPad4)
+    }
+    composeTestRule.waitForIdle()
+    assertFalse("Hardware keyboard entry must require Enter to submit", unlocked)
+
+    overlay.performKeyInput {
+      pressKey(Key.Enter)
     }
     composeTestRule.waitForIdle()
     assertTrue(unlocked)
@@ -1045,6 +1062,132 @@ class ReaderEssentialFeaturesTest {
       fail("Expected SecurityException for Zip Slip entry in EPUB")
     } catch (_: SecurityException) {
       // Expected
+    }
+  }
+
+  @Test
+  fun `chineseScriptConverter flat tables preserve PAIRS extras and preferred overrides`() {
+    // ORIGINAL mode returns identical String reference
+    val raw = "傳統閱讀與簡體轉換測試 ABC 123"
+    assertTrue(raw === ChineseScriptConverter.convert(raw, ChineseConversionMode.ORIGINAL))
+
+    // Unchanged text returns identical String reference with zero allocation
+    val ascii = "Hello ReaderLife 2026!"
+    assertTrue(ascii === ChineseScriptConverter.convert(ascii, ChineseConversionMode.TO_SIMPLIFIED))
+    assertTrue(ascii === ChineseScriptConverter.convert(ascii, ChineseConversionMode.TO_TRADITIONAL))
+
+    // PAIRS + extras Traditional -> Simplified
+    assertEquals(
+      "万与丑专业丛东丝丢两严丧个",
+      ChineseScriptConverter.convert("萬與醜專業叢東絲丟兩嚴喪個", ChineseConversionMode.TO_SIMPLIFIED)
+    )
+    assertEquals(
+      "台台台里里只只于杰迹为床峰群面面众才么闲闷闹够污汇",
+      ChineseScriptConverter.convert("臺檯颱裏裡祇衹於傑蹟爲牀峯羣麪麵衆纔麼閒悶鬧夠汙滙", ChineseConversionMode.TO_SIMPLIFIED)
+    )
+    assertEquals(
+      "着吃尝托秘布占并并伪启启温湿烟烟呆线绣绣脚脚脏脏庄药卫卫制复复覆回选鉴鉴铁钟钟双杂云头风飞马鱼鸟点龙",
+      ChineseScriptConverter.convert("著喫嚐託祕佈佔並併僞啟啓溫溼煙菸獃綫繡綉腳脚臟髒莊藥衛衞製複復覆迴選鑑鑒鐵鐘鍾雙雜雲頭風飛馬魚鳥點龍", ChineseConversionMode.TO_SIMPLIFIED)
+    )
+
+    // Simplified -> Traditional preferred overrides, including identity overrides ('面', '漫', '置', '密', '份', '繁')
+    assertEquals("後", ChineseScriptConverter.convert("后", ChineseConversionMode.TO_TRADITIONAL))
+    assertEquals("發", ChineseScriptConverter.convert("发", ChineseConversionMode.TO_TRADITIONAL))
+    assertEquals("臺", ChineseScriptConverter.convert("台", ChineseConversionMode.TO_TRADITIONAL))
+    assertEquals("裡", ChineseScriptConverter.convert("里", ChineseConversionMode.TO_TRADITIONAL))
+    assertEquals("面", ChineseScriptConverter.convert("面", ChineseConversionMode.TO_TRADITIONAL))
+    assertEquals("漫", ChineseScriptConverter.convert("漫", ChineseConversionMode.TO_TRADITIONAL))
+    assertEquals("置", ChineseScriptConverter.convert("置", ChineseConversionMode.TO_TRADITIONAL))
+    assertEquals("密", ChineseScriptConverter.convert("密", ChineseConversionMode.TO_TRADITIONAL))
+    assertEquals("份", ChineseScriptConverter.convert("份", ChineseConversionMode.TO_TRADITIONAL))
+    assertEquals("繁", ChineseScriptConverter.convert("繁", ChineseConversionMode.TO_TRADITIONAL))
+    assertEquals(
+      "雲書讀閱頁畫說話語記錄筆簽設隱鎖碼備導簡體轉換",
+      ChineseScriptConverter.convert("云书读阅页画说话语记录笔签设隐锁码备导简体转换", ChineseConversionMode.TO_TRADITIONAL)
+    )
+  }
+
+  @Test
+  fun `searchInActiveBook cross-script multi-hit offsets snippets and converter benchmark`() = runBlocking {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val appDb = AppDatabase.getDatabase(app)
+    val dao = appDb.bookDao()
+
+    // Chapter text in Simplified Chinese; query in Traditional Chinese ("傳統閱讀")
+    // In ORIGINAL mode, queryConverted = "傳統閱讀" != querySimp = "传统阅读",
+    // exercising the cached per-chapter fallback conversion path across many hits per chapter.
+    val repeatedLine = "清晨的风吹过书桌，传统阅读带来沉静的思考与专注。"
+    val chapterBody = buildString {
+      repeat(30) { idx ->
+        append("第${idx + 1}段：")
+        append(repeatedLine)
+        append('\n')
+      }
+    }
+
+    val bookId = dao.insertBook(
+      BookEntity(
+        title = "跨繁简检索基准书",
+        author = "测试作者",
+        format = "TXT",
+        totalCharacters = chapterBody.length * 3
+      )
+    )
+    try {
+      dao.insertChapters(
+        listOf(
+          ChapterEntity(bookId = bookId, chapterIndex = 0, title = "第一章 起点", content = chapterBody, characterCount = chapterBody.length),
+          ChapterEntity(bookId = bookId, chapterIndex = 1, title = "第二章 深入", content = chapterBody, characterCount = chapterBody.length),
+          ChapterEntity(bookId = bookId, chapterIndex = 2, title = "第三章 尾声", content = chapterBody, characterCount = chapterBody.length)
+        )
+      )
+
+      val viewModel = ReaderViewModel(app)
+      val book = dao.getBookById(bookId)!!
+      viewModel.openBook(book)
+
+      // Wait for activeBook to be set
+      val deadline = System.currentTimeMillis() + 5_000L
+      while (viewModel.activeBook.value?.id != bookId && System.currentTimeMillis() < deadline) {
+        Thread.sleep(15)
+      }
+      assertEquals(bookId, viewModel.activeBook.value?.id)
+
+      val searchStart = System.nanoTime()
+      val hits = viewModel.searchInActiveBook("傳統閱讀")
+      val searchMs = (System.nanoTime() - searchStart) / 1_000_000.0
+
+      // 3 chapters * 30 matches = 90 hits
+      assertEquals(90, hits.size)
+      for (hit in hits) {
+        assertEquals(4, hit.matchLength)
+        val matchedSub = hit.snippet.substring(hit.matchStartInSnippet, hit.matchStartInSnippet + hit.matchLength)
+        assertEquals("传统阅读", matchedSub)
+        assertEquals("传统阅读", chapterBody.substring(hit.charOffset, hit.charOffset + hit.matchLength))
+      }
+
+      // 1M-character conversion microbenchmark (script-convert-1m-to-trad-ms)
+      val unit = "繁简转换测试文本：传统阅读与现代电子书界面设计，包含面、里、后、发、云、书、读、阅等高频汉字。"
+      val millionText = buildString(1_000_500) {
+        while (length < 1_000_499) append(unit)
+      }.substring(0, 1_000_499)
+
+      // Warm up
+      ChineseScriptConverter.convert(millionText.substring(0, 50_000), ChineseConversionMode.TO_TRADITIONAL)
+      val runs = DoubleArray(3) {
+        val t0 = System.nanoTime()
+        val converted = ChineseScriptConverter.convert(millionText, ChineseConversionMode.TO_TRADITIONAL)
+        assertEquals(millionText.length, converted.length)
+        (System.nanoTime() - t0) / 1_000_000.0
+      }
+      runs.sort()
+      println(
+        "script-convert-1m-to-trad-ms median=${"%.3f".format(runs[1])}ms " +
+          "(runs=${runs.joinToString { "%.3f".format(it) }}), " +
+          "cross-script-90-hits-search=${"%.2f".format(searchMs)}ms"
+      )
+    } finally {
+      dao.deleteBooksByIds(listOf(bookId))
     }
   }
 

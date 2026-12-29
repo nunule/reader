@@ -311,4 +311,106 @@ class EpubImageAndIndentTest {
     composeTestRule.waitForIdle()
     assertEquals(0, settings.effectiveIndentChars)
   }
+
+  @Test
+  fun epubHtmlUnescape_decodesNamedAndNumericEntitiesAndPreservesUnknownSequences() {
+    // Plain string with no '&' returns immediately
+    val plain = "没有任何实体的纯文本内容"
+    assertEquals(plain, EpubParser.htmlUnescape(plain))
+
+    // Named entities + decimal & hex numeric entities + supplementary plane code point
+    val encoded = "&ldquo;Hello&nbsp;&amp;&nbsp;World&rdquo;&mdash;&hellip;&emsp;&#65;&#x4E2D;&#X6587;&#x1F4D6;"
+    assertEquals("“Hello & World”—…　A中文📖", EpubParser.htmlUnescape(encoded))
+
+    // Unknown entities, unclosed ampersands, and out-of-range numeric entities pass through verbatim
+    val edgeCases = "a & b &unknown; &lt;tag&gt; &#0; &#99999999; &#xZZ; trailing &"
+    assertEquals("a & b &unknown; <tag> &#0; &#99999999; &#xZZ; trailing &", EpubParser.htmlUnescape(edgeCases))
+  }
+
+  @Test
+  fun epubExtractAttr_handlesQuoteStylesAndCaseInsensitiveLookups() {
+    val attrs = "id='sec1' HREF=\"chapter1.xhtml#frag\" Data-Src='img/a.png' alt=\"Cover Image\""
+    assertEquals("sec1", EpubParser.extractAttr(attrs, "id"))
+    assertEquals("chapter1.xhtml#frag", EpubParser.extractAttr(attrs, "href"))
+    assertEquals("chapter1.xhtml#frag", EpubParser.extractAttr(attrs, "HREF"))
+    assertEquals("img/a.png", EpubParser.extractAttr(attrs, "data-src"))
+    assertEquals("Cover Image", EpubParser.extractAttr(attrs, "alt"))
+    assertEquals(null, EpubParser.extractAttr(attrs, "missing"))
+  }
+
+  @Test
+  fun epubMultiFragmentXhtml_splitsCleanlyWithMixedCaseIdAndNameAnchors() {
+    val bodyHtml = """
+      <p>前导段落</p>
+      <div ID="Part_One" name="alias_one"><h2>第一章 启程</h2><p>清晨的薄雾笼罩着河面。</p></div>
+      <section NAME='Part_Two'><h2>第二章 远航</h2><p>白帆在微风中缓缓升起。</p></section>
+      <a id="part_one">duplicate anchor should not overwrite earliest offset</a>
+    """.trimIndent()
+
+    val index = EpubParser.indexAnchorTagStarts(bodyHtml)
+    assertEquals(bodyHtml.indexOf("<div ID=\"Part_One\""), index["part_one"])
+    assertEquals(bodyHtml.indexOf("<div ID=\"Part_One\""), index["alias_one"])
+    assertEquals(bodyHtml.indexOf("<section NAME='Part_Two'"), index["part_two"])
+
+    val containerXml = """
+      <?xml version="1.0"?>
+      <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+        <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+      </container>
+    """.trimIndent()
+    val contentOpf = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+        <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+          <dc:title>合集测试</dc:title>
+          <dc:creator>测试作者</dc:creator>
+        </metadata>
+        <manifest>
+          <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+          <item id="all" href="all.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>
+        <spine toc="ncx">
+          <itemref idref="all"/>
+        </spine>
+      </package>
+    """.trimIndent()
+    val tocNcx = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+        <navMap>
+          <navPoint id="np1" playOrder="1">
+            <navLabel><text>第一章 启程</text></navLabel>
+            <content src="all.xhtml#part_one"/>
+          </navPoint>
+          <navPoint id="np2" playOrder="2">
+            <navLabel><text>第二章 远航</text></navLabel>
+            <content src="all.xhtml#part_two"/>
+          </navPoint>
+        </navMap>
+      </ncx>
+    """.trimIndent()
+    val combinedXhtml = "<html><body>$bodyHtml</body></html>"
+
+    val baos = ByteArrayOutputStream()
+    ZipOutputStream(baos).use { zos ->
+      mapOf(
+        "META-INF/container.xml" to containerXml,
+        "OEBPS/content.opf" to contentOpf,
+        "OEBPS/toc.ncx" to tocNcx,
+        "OEBPS/all.xhtml" to combinedXhtml
+      ).forEach { (name, text) ->
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(text.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+    }
+
+    val parsed = EpubParser.parse(ByteArrayInputStream(baos.toByteArray()), "合集测试.epub")
+    assertEquals(2, parsed.chapters.size)
+    assertEquals("第一章 启程", parsed.chapters[0].title)
+    assertTrue(parsed.chapters[0].content.contains("清晨的薄雾笼罩着河面"))
+    assertFalse(parsed.chapters[0].content.contains("白帆在微风中缓缓升起"))
+    assertEquals("第二章 远航", parsed.chapters[1].title)
+    assertTrue(parsed.chapters[1].content.contains("白帆在微风中缓缓升起"))
+  }
 }

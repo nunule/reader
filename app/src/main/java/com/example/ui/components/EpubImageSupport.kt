@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,12 +33,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.preferences.ReaderTheme
+import com.example.reader.engine.ChapterContentEngine
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -64,6 +67,26 @@ object EpubImageCache {
     }
   }
   private val aspectRatioCache = ConcurrentHashMap<String, Float>()
+  @Volatile
+  private var allowedRootDir: File? = null
+
+  fun configureAllowedRoot(rootDir: File?) {
+    allowedRootDir = try {
+      rootDir?.canonicalFile
+    } catch (_: Exception) {
+      rootDir
+    }
+  }
+
+  private fun resolveReadableFile(path: String, allowedRoot: File?): File? {
+    val effectiveRoot = allowedRoot ?: allowedRootDir
+    val file = if (effectiveRoot != null) {
+      ChapterContentEngine.resolveConfinedFile(path, effectiveRoot) ?: return null
+    } else {
+      File(path)
+    }
+    return if (file.exists() && file.isFile) file else null
+  }
 
   fun getCached(path: String): ImageBitmap? = bitmapCache.get(path)
 
@@ -84,7 +107,8 @@ object EpubImageCache {
    */
   suspend fun preloadAspectRatios(
     paths: Iterable<String>,
-    ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    allowedRoot: File? = allowedRootDir
   ) {
     val missingPaths = LinkedHashSet<String>()
     for (path in paths) {
@@ -96,7 +120,7 @@ object EpubImageCache {
     withContext(ioDispatcher) {
       for (path in missingPaths) {
         currentCoroutineContext().ensureActive()
-        readAspectRatio(path)
+        readAspectRatio(path, allowedRoot = allowedRoot)
       }
     }
   }
@@ -104,10 +128,9 @@ object EpubImageCache {
   /**
    * Reads width / height ratio using BitmapFactory.inJustDecodeBounds = true without allocating pixels.
    */
-  fun readAspectRatio(path: String): Float {
+  fun readAspectRatio(path: String, allowedRoot: File? = allowedRootDir): Float {
+    val file = resolveReadableFile(path, allowedRoot) ?: return DEFAULT_ASPECT_RATIO
     aspectRatioCache[path]?.let { return it }
-    val file = File(path)
-    if (!file.exists()) return DEFAULT_ASPECT_RATIO
     return try {
       val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeFile(file.absolutePath, opts)
@@ -127,10 +150,9 @@ object EpubImageCache {
    * Decodes an EPUB illustration or comic page safely downsampled to [maxDimPx] with automatic
    * OOM recovery so 200 MB+ high-resolution comic EPUBs never crash while scrolling.
    */
-  fun decodeBitmap(path: String, maxDimPx: Int = 1440): ImageBitmap? {
+  fun decodeBitmap(path: String, maxDimPx: Int = 1440, allowedRoot: File? = allowedRootDir): ImageBitmap? {
+    val file = resolveReadableFile(path, allowedRoot) ?: return null
     bitmapCache.get(path)?.let { return it }
-    val file = File(path)
-    if (!file.exists()) return null
     return try {
       val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -201,16 +223,23 @@ fun EpubInlineImage(
   mutedTextColor: Color = textColor.copy(alpha = ReaderTheme.MUTED_TEXT_ALPHA),
   mutedIconColor: Color = textColor.copy(alpha = ReaderTheme.MUTED_ICON_ALPHA)
 ) {
-  val cached = EpubImageCache.getCached(imagePath)
+  val context = LocalContext.current
+  val epubImagesRoot = remember(context) { File(context.filesDir, "epub_images") }
+  val cached = remember(imagePath, epubImagesRoot) {
+    if (ChapterContentEngine.resolveConfinedFile(imagePath, epubImagesRoot) != null) {
+      EpubImageCache.getCached(imagePath)
+    } else null
+  }
   val loadState by produceState<EpubImageLoadState>(
     initialValue = if (cached != null) EpubImageLoadState.Loaded(cached) else EpubImageLoadState.Loading,
-    key1 = imagePath
+    key1 = imagePath,
+    key2 = epubImagesRoot
   ) {
     if (cached != null) {
       value = EpubImageLoadState.Loaded(cached)
     } else {
       val decoded = withContext(Dispatchers.IO) {
-        EpubImageCache.decodeBitmap(imagePath)
+        EpubImageCache.decodeBitmap(imagePath, allowedRoot = epubImagesRoot)
       }
       value = if (decoded != null) EpubImageLoadState.Loaded(decoded) else EpubImageLoadState.Missing
     }
@@ -244,7 +273,7 @@ fun EpubInlineImage(
         ) {
           Image(
             bitmap = state.bitmap,
-            contentDescription = meaningfulAlt ?: "书籍插图",
+            contentDescription = if (meaningfulAlt != null) null else "书籍插图",
             contentScale = ContentScale.Fit,
             modifier = Modifier
               .fillMaxWidth()
@@ -293,7 +322,7 @@ fun EpubInlineImage(
           ) {
             Icon(
               imageVector = Icons.Default.BrokenImage,
-              contentDescription = "插图无法显示",
+              contentDescription = null,
               tint = mutedIconColor,
               modifier = Modifier.size(26.dp)
             )
