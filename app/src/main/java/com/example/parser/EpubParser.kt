@@ -12,6 +12,7 @@ import java.io.InputStream
 import java.io.StringReader
 import java.net.URLDecoder
 import java.nio.charset.Charset
+import java.util.UUID
 import java.util.regex.Pattern
 import java.util.zip.ZipInputStream
 import org.xmlpull.v1.XmlPullParser
@@ -1249,21 +1250,29 @@ object EpubParser {
       .replace(Regex("(?is)<style[^>]*>.*?</style>"), "")
       .replace(Regex("(?is)<!--.*?-->"), "")
 
-    // Convert <img ...> tags to standalone [[IMG:...]] markers BEFORE stripping HTML tags!
+    val placeholderPrefix = "\uE000RLM_${UUID.randomUUID().toString().replace("-", "")}_"
+    val trustedMarkers = mutableListOf<String>()
+    fun registerTrustedMarker(marker: String): String {
+      val idx = trustedMarkers.size
+      trustedMarkers.add(marker)
+      return "$placeholderPrefix$idx\uE001"
+    }
+
+    // Convert <img ...> tags to standalone placeholders BEFORE stripping HTML tags!
     bodyRaw = IMG_TAG_REGEX.replace(bodyRaw) { match ->
       val attrs = match.groupValues[1]
       val src = extractAttr(attrs, "src") ?: extractAttr(attrs, "data-src") ?: ""
       val alt = htmlUnescape(extractAttr(attrs, "alt") ?: "").trim()
       val marker = if (src.isNotBlank()) resolveImage(src, alt) else null
-      if (marker != null) "\n\n$marker\n\n" else ""
+      if (marker != null) "\n\n${registerTrustedMarker(marker)}\n\n" else ""
     }
 
-    // Convert SVG <image xlink:href="..." /> or <image href="..." /> tags to [[IMG:...]] markers!
+    // Convert SVG <image xlink:href="..." /> or <image href="..." /> tags to placeholders!
     bodyRaw = SVG_IMAGE_TAG_REGEX.replace(bodyRaw) { match ->
       val attrs = match.groupValues[1]
       val href = extractAttr(attrs, "xlink:href") ?: extractAttr(attrs, "href") ?: ""
       val marker = if (href.isNotBlank()) resolveImage(href, "") else null
-      if (marker != null) "\n\n$marker\n\n" else ""
+      if (marker != null) "\n\n${registerTrustedMarker(marker)}\n\n" else ""
     }
 
     // Convert block-level internal <a href="...">label</a> items (e.g. in-book TOC pages)
@@ -1272,7 +1281,7 @@ object EpubParser {
       val attrs = match.groupValues[1]
       val inner = match.groupValues[2]
       val href = extractAttr(attrs, "href")
-      val marker = if (!href.isNullOrBlank() && !inner.contains("[[IMG:")) {
+      val marker = if (!href.isNullOrBlank() && !inner.contains("[[IMG:") && !inner.contains(placeholderPrefix)) {
         resolveHref(href, inner)
       } else null
       if (marker != null) "\n\n$marker\n\n" else match.value
@@ -1285,7 +1294,7 @@ object EpubParser {
         val attrs = match.groupValues[1]
         val inner = match.groupValues[2]
         val href = extractAttr(attrs, "href")
-        val marker = if (!href.isNullOrBlank() && !inner.contains("[[IMG:")) {
+        val marker = if (!href.isNullOrBlank() && !inner.contains("[[IMG:") && !inner.contains(placeholderPrefix)) {
           resolveHref(href, inner)
         } else null
         if (marker != null) "\n\n$marker\n\n" else match.value
@@ -1301,8 +1310,12 @@ object EpubParser {
       .replace(Regex("(?i)</figcaption>"), "\n\n")
       .replace(Regex("(?i)</h[1-6]>"), "\n\n")
 
-    val cleanText = htmlUnescape(stripTags(formatted))
-    return cleanText.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
+    val unescaped = htmlUnescape(stripTags(formatted))
+    var safeText = ChapterContentEngine.neutralizeControlMarkers(unescaped)
+    for (i in trustedMarkers.indices) {
+      safeText = safeText.replace("$placeholderPrefix$i\uE001", trustedMarkers[i])
+    }
+    return safeText.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
   }
 
   private data class TitleResolution(

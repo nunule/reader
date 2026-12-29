@@ -1,5 +1,6 @@
 package com.example.parser
 
+import com.example.reader.engine.ChapterContentEngine
 import java.io.InputStream
 import java.nio.charset.Charset
 import java.util.regex.Pattern
@@ -203,7 +204,7 @@ object TxtParser {
       limitErrorMessage = "TXT 文件体积超出安全限制（最大 ${ParserLimits.MAX_TXT_BYTES / (1024 * 1024)} MB）"
     )
     val decoded = decodeBytesSmart(bytes)
-    val text = normalizeNewlines(decoded)
+    val text = ChapterContentEngine.neutralizeControlMarkers(normalizeNewlines(decoded))
 
     val (title, author) = parseFilenameMetadata(filename)
     val chapters = splitTextIntoChapters(text)
@@ -230,7 +231,8 @@ object TxtParser {
    * dominant-pattern consistency filtering, embedded TOC index block filtering,
    * duplicate heading deduplication, empty volume-header folding, and preface preservation.
    */
-  fun splitTextIntoChapters(text: String): List<ParsedChapter> {
+  fun splitTextIntoChapters(rawText: String): List<ParsedChapter> {
+    val text = ChapterContentEngine.neutralizeControlMarkers(rawText)
     if (text.isBlank()) {
       return listOf(ParsedChapter("正文", "空文件"))
     }

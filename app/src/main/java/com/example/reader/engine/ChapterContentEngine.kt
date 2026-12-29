@@ -1,5 +1,7 @@
 package com.example.reader.engine
 
+import java.io.File
+
 sealed interface ReaderContentBlock {
   val startOffset: Int
   val endOffset: Int
@@ -45,6 +47,8 @@ object ChapterContentEngine {
   const val PDF_TOKEN_PREFIX = "[[PDF:"
   const val LINK_TOKEN_PREFIX = "[[LINK:"
   const val IMAGE_TOKEN_SUFFIX = "]]"
+  private const val NEUTRALIZED_IMAGE_PREFIX = "[\u200B[IMG:"
+  private const val NEUTRALIZED_PDF_PREFIX = "[\u200B[PDF:"
   private const val FULL_WIDTH_SPACE = '\u3000'
 
   private val IMAGE_LINE_REGEX = Regex("^\\[\\[IMG:([^|\\]]+)(?:\\|([^\\]]*))?]]$")
@@ -52,6 +56,37 @@ object ChapterContentEngine {
   private val LINK_LINE_REGEX = Regex("^\\[\\[LINK:(\\d+)\\|([^\\]]+)]]$")
   private val ANY_CONTROL_TOKEN_REGEX = Regex("\\[\\[(?:IMG|PDF):[^\\]]+]]")
   private val ANY_LINK_TOKEN_REGEX = Regex("\\[\\[LINK:\\d+\\|([^\\]]+)]]")
+
+  /**
+   * Resolves [rawPath] to a canonical [File] strictly contained inside [allowedRoot].
+   * Rejects blank paths, NUL bytes, `..` traversal, sibling-prefix directories (e.g. `epub_images_evil`),
+   * and symlinks whose canonical target escapes [allowedRoot].
+   */
+  fun resolveConfinedFile(rawPath: String, allowedRoot: File): File? {
+    val trimmed = rawPath.trim()
+    if (trimmed.isEmpty() || trimmed.contains('\u0000')) return null
+    return try {
+      val rootCanonical = allowedRoot.canonicalFile.path.trimEnd(File.separatorChar) + File.separatorChar
+      val candidate = File(trimmed).canonicalFile
+      if (candidate.path.startsWith(rootCanonical)) candidate else null
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  /**
+   * Neutralizes raw `[[IMG:...]]` and `[[PDF:...]]` control markers in untrusted text by inserting a
+   * zero-width space between the opening brackets so the literal text displays harmlessly and is never
+   * parsed, extracted, or rewritten as a file-backed media block.
+   */
+  fun neutralizeControlMarkers(rawText: String): String {
+    if (!rawText.contains(IMAGE_TOKEN_PREFIX) && !rawText.contains(PDF_TOKEN_PREFIX)) {
+      return rawText
+    }
+    return rawText
+      .replace(IMAGE_TOKEN_PREFIX, NEUTRALIZED_IMAGE_PREFIX)
+      .replace(PDF_TOKEN_PREFIX, NEUTRALIZED_PDF_PREFIX)
+  }
 
   fun buildImageMarker(path: String, altText: String = ""): String {
     val cleanAlt = altText
@@ -133,19 +168,27 @@ object ChapterContentEngine {
    * while preserving alt text and non-image paragraphs byte-for-byte.
    */
   fun rewriteImagePaths(rawText: String, mapper: (String) -> String): String {
+    return rewriteImagePathsOrDrop(rawText) { mapper(it) }
+  }
+
+  /**
+   * Rewrites every `[[IMG:<path>]]` / `[[IMG:<path>|<alt>]]` line in [rawText] using [mapper],
+   * dropping any marker line for which [mapper] returns null or blank.
+   */
+  fun rewriteImagePathsOrDrop(rawText: String, mapper: (String) -> String?): String {
     if (!hasImageBlocks(rawText)) return rawText
-    return rawText.lines().joinToString("\n") { line ->
+    return rawText.lines().mapNotNull { line ->
       val trimmed = line.trim()
       val match = IMAGE_LINE_REGEX.matchEntire(trimmed)
       if (match != null) {
         val originalPath = match.groupValues[1].trim()
         val alt = match.groupValues.getOrElse(2) { "" }.trim()
-        val mappedPath = mapper(originalPath)
-        buildImageMarker(mappedPath, alt)
+        val mappedPath = mapper(originalPath)?.trim()
+        if (!mappedPath.isNullOrEmpty()) buildImageMarker(mappedPath, alt) else null
       } else {
         line
       }
-    }
+    }.joinToString("\n")
   }
 
   /**
@@ -153,18 +196,27 @@ object ChapterContentEngine {
    * for portable cross-device backup and restore.
    */
   fun rewritePdfPaths(rawText: String, mapper: (String) -> String): String {
+    return rewritePdfPathsOrDrop(rawText) { mapper(it) }
+  }
+
+  /**
+   * Rewrites every `[[PDF:<path>|<pageIndex>]]` line in [rawText] using [mapper],
+   * dropping any marker line for which [mapper] returns null or blank.
+   */
+  fun rewritePdfPathsOrDrop(rawText: String, mapper: (String) -> String?): String {
     if (!hasPdfBlocks(rawText)) return rawText
-    return rawText.lines().joinToString("\n") { line ->
+    return rawText.lines().mapNotNull { line ->
       val trimmed = line.trim()
       val match = PDF_LINE_REGEX.matchEntire(trimmed)
       if (match != null) {
         val originalPath = match.groupValues[1].trim()
         val pageIdx = match.groupValues[2].toIntOrNull() ?: 0
-        buildPdfPageMarker(mapper(originalPath), pageIdx)
+        val mappedPath = mapper(originalPath)?.trim()
+        if (!mappedPath.isNullOrEmpty()) buildPdfPageMarker(mappedPath, pageIdx) else null
       } else {
         line
       }
-    }
+    }.joinToString("\n")
   }
 
   /**

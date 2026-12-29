@@ -1774,33 +1774,37 @@ class ReaderViewModel internal constructor(
     }
   }
 
-  private suspend fun cleanupBookFiles(bookId: Long) {
+  internal suspend fun cleanupBookFiles(bookId: Long) {
     try {
       val chapters = bookDao.getChaptersForBookOnce(bookId)
       val filesDir = getApplication<Application>().filesDir
       val epubImagesRoot = File(filesDir, "epub_images")
+      val epubImagesCanonical = epubImagesRoot.canonicalFile
+      val pdfBooksRoot = File(filesDir, "pdf_books")
       val parentDirs = mutableSetOf<File>()
       val pdfPaths = mutableSetOf<String>()
       chapters.forEach { ch ->
         ChapterContentEngine.extractImagePaths(ch.content).forEach { path ->
           EpubImageCache.evict(path)
-          val file = File(path)
-          if (file.exists()) {
+          val file = ChapterContentEngine.resolveConfinedFile(path, epubImagesRoot) ?: return@forEach
+          if (file.exists() && file.isFile) {
             file.delete()
-            file.parentFile?.let { parent ->
-              if (parent.parentFile == epubImagesRoot) parentDirs.add(parent)
+            file.parentFile?.canonicalFile?.let { parent ->
+              if (parent != epubImagesCanonical && parent.parentFile == epubImagesCanonical) {
+                parentDirs.add(parent)
+              }
             }
           }
         }
         pdfPaths.addAll(ChapterContentEngine.extractPdfPaths(ch.content))
       }
       parentDirs.forEach { dir ->
-        if (dir.exists() && (dir.listFiles()?.isEmpty() == true)) dir.delete()
+        if (dir.exists() && dir.isDirectory && (dir.listFiles()?.isEmpty() == true)) dir.delete()
       }
       pdfPaths.forEach { pdfPath ->
         PdfPageBitmapCache.evictFile(pdfPath)
-        val file = File(pdfPath)
-        if (file.exists()) file.delete()
+        val file = ChapterContentEngine.resolveConfinedFile(pdfPath, pdfBooksRoot) ?: return@forEach
+        if (file.exists() && file.isFile) file.delete()
       }
     } catch (_: Exception) {
     }

@@ -151,6 +151,26 @@ object PdfComicParser {
 object PdfPageBitmapCache {
   private val cache = object : LruCache<String, ImageBitmap>(12) {}
   private val fileLocks = ConcurrentHashMap<String, Any>()
+  @Volatile
+  private var allowedRootDir: File? = null
+
+  fun configureAllowedRoot(rootDir: File?) {
+    allowedRootDir = try {
+      rootDir?.canonicalFile
+    } catch (_: Exception) {
+      rootDir
+    }
+  }
+
+  private fun resolveReadablePdfFile(pdfPath: String, allowedRoot: File?): File? {
+    val effectiveRoot = allowedRoot ?: allowedRootDir
+    val file = if (effectiveRoot != null) {
+      ChapterContentEngine.resolveConfinedFile(pdfPath, effectiveRoot) ?: return null
+    } else {
+      File(pdfPath)
+    }
+    return if (file.exists() && file.isFile) file else null
+  }
 
   private fun cacheKey(pdfPath: String, pageIndex: Int, widthBucket: Int): String {
     return "$pdfPath#$pageIndex@$widthBucket"
@@ -160,13 +180,16 @@ object PdfPageBitmapCache {
     return cache.get(cacheKey(pdfPath, pageIndex, widthBucket))
   }
 
-  fun renderPage(pdfPath: String, pageIndex: Int, targetWidthPx: Int = 1280): ImageBitmap? {
+  fun renderPage(
+    pdfPath: String,
+    pageIndex: Int,
+    targetWidthPx: Int = 1280,
+    allowedRoot: File? = allowedRootDir
+  ): ImageBitmap? {
+    val file = resolveReadablePdfFile(pdfPath, allowedRoot) ?: return null
     val bucket = ((targetWidthPx + 159) / 160) * 160
     val key = cacheKey(pdfPath, pageIndex, bucket)
     cache.get(key)?.let { return it }
-
-    val file = File(pdfPath)
-    if (!file.exists() || !file.isFile) return null
 
     val lock = fileLocks.getOrPut(pdfPath) { Any() }
     return synchronized(lock) {
