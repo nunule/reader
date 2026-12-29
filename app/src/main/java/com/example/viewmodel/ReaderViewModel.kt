@@ -1272,12 +1272,16 @@ class ReaderViewModel internal constructor(
         val searchTarget = if (convMode == ChineseConversionMode.ORIGINAL) plain else displayText
 
         var searchPos = 0
+        var simpText: String? = null
         while (hits.size < maxHits) {
           var foundIdx = searchTarget.indexOf(queryConverted, startIndex = searchPos, ignoreCase = true)
           var effectiveLen = queryConverted.length
           if (foundIdx < 0 && querySimp != queryConverted) {
-            val simpText = ChineseScriptConverter.convert(plain, ChineseConversionMode.TO_SIMPLIFIED)
-            foundIdx = simpText.indexOf(querySimp, startIndex = searchPos, ignoreCase = true)
+            val cachedSimp = simpText ?: ChineseScriptConverter.convert(
+              plain,
+              ChineseConversionMode.TO_SIMPLIFIED
+            ).also { simpText = it }
+            foundIdx = cachedSimp.indexOf(querySimp, startIndex = searchPos, ignoreCase = true)
             effectiveLen = querySimp.length
           }
           if (foundIdx < 0) break

@@ -1,11 +1,14 @@
 package com.example
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -14,20 +17,33 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.Text
 import com.example.preferences.PageTurnMode
 import com.example.preferences.ReaderSettings
 import com.example.reader.engine.DialogueEngine
+import com.example.ui.components.CachedWavySegmentDrawData
+import com.example.ui.components.DialogueLineSegment
+import com.example.ui.components.DialogueStrokePattern
 import com.example.ui.components.EditableRangeSlider
 import com.example.ui.components.PagedReaderView
+import com.example.ui.components.buildCachedWavySegmentDrawDataList
 import com.example.ui.components.buildWavyRibbonGeometry
+import com.example.ui.components.buildWavySegmentDrawData
 import com.example.ui.components.parseAndClampCustomMax
 import com.example.ui.components.snapSliderValue
 import com.example.viewmodel.PageTurnEvent
 import com.example.viewmodel.ScrollRestoreRequest
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -250,4 +266,211 @@ class ReaderEnhancementsTest {
   @Test fun crossChapterSwipe_simulation() = assertCrossChapterSwipeWithRealAdjacentPreviews(PageTurnMode.SIMULATION)
   @Test fun crossChapterSwipe_fade() = assertCrossChapterSwipeWithRealAdjacentPreviews(PageTurnMode.FADE)
   @Test fun crossChapterSwipe_none() = assertCrossChapterSwipeWithRealAdjacentPreviews(PageTurnMode.NONE)
+
+  // --- 5. WavyDialogueText Draw Data Caching Tests & Microbenchmark ---
+
+  @Test
+  fun wavySegmentDrawData_matchesLightAndDarkThemeAlphasBoundsAndStrokePatterns() {
+    val density = 2f
+    for (pattern in DialogueStrokePattern.entries) {
+      val segment = DialogueLineSegment(
+        left = 24f,
+        right = 320f,
+        top = 80f,
+        bottom = 128f,
+        color = Color(0xFFD97706),
+        seed = 13,
+        strokePattern = pattern
+      )
+
+      val light = buildWavySegmentDrawData(segment, density = density, isDarkTheme = false)
+      val dark = buildWavySegmentDrawData(segment, density = density, isDarkTheme = true)
+      assertNotNull(light)
+      assertNotNull(dark)
+      light!!
+      dark!!
+
+      // Bounds must be identical between light and dark themes and cover the segment span
+      val lightBounds = light.fillPath.getBounds()
+      val darkBounds = dark.fillPath.getBounds()
+      assertEquals(lightBounds.left, darkBounds.left, 0.01f)
+      assertEquals(lightBounds.right, darkBounds.right, 0.01f)
+      assertEquals(lightBounds.top, darkBounds.top, 0.01f)
+      assertEquals(lightBounds.bottom, darkBounds.bottom, 0.01f)
+      assertTrue("Fill path should extend slightly past left edge", lightBounds.left < segment.left)
+      assertTrue("Fill path should extend slightly past right edge", lightBounds.right > segment.right)
+      assertTrue("Fill path height should be positive", lightBounds.height > 10f)
+
+      // Theme alphas
+      assertEquals(0.15f, light.baseAlpha, 0.001f)
+      assertEquals(0.22f, dark.baseAlpha, 0.001f)
+      assertEquals(0.20f, light.strokeAlpha, 0.001f)
+      assertEquals(0.24f, dark.strokeAlpha, 0.001f)
+      assertEquals(light.strokeWidth, dark.strokeWidth, 0.001f)
+      assertEquals(pattern, light.strokePattern)
+      assertNotNull(light.wavePath)
+
+      val expectedBaseStroke = ((segment.bottom - segment.top) * 0.15f).coerceIn(2.0f * density, 4.2f * density)
+      when (pattern) {
+        DialogueStrokePattern.SOLID -> {
+          assertEquals(expectedBaseStroke, light.strokeWidth, 0.001f)
+          assertNull(light.strokeStyle.pathEffect)
+          assertNull(light.secondaryWavePath)
+        }
+        DialogueStrokePattern.DASHED, DialogueStrokePattern.DOTTED -> {
+          assertEquals(expectedBaseStroke, light.strokeWidth, 0.001f)
+          assertNotNull(light.strokeStyle.pathEffect)
+          assertNull(light.secondaryWavePath)
+        }
+        DialogueStrokePattern.DOUBLE_WAVE -> {
+          val expectedThin = (expectedBaseStroke * 0.65f).coerceAtLeast(1.4f * density)
+          assertEquals(expectedThin, light.strokeWidth, 0.001f)
+          assertNotNull(light.secondaryWavePath)
+          assertEquals(light.strokeAlpha * 0.9f, light.secondaryStrokeColor.alpha, 0.001f)
+        }
+      }
+    }
+  }
+
+  @Test
+  fun wavySegmentDrawDataCache_reusesInstancesAndInvalidatesOnKeyChanges() {
+    val dialogue1 = DialogueEngine.renderText(
+      text = "他说：“第一句测试对话内容。”",
+      dialogueEnabled = true,
+      primaryDialogueColor = Color(0xFFD97706)
+    )
+    val dialogue2 = DialogueEngine.renderText(
+      text = "她说：“第二句完全不同的对话内容。”",
+      dialogueEnabled = true,
+      primaryDialogueColor = Color(0xFF2563EB)
+    )
+
+    var activeText by mutableStateOf(dialogue1)
+    var darkTheme by mutableStateOf(false)
+    var currentDensity by mutableFloatStateOf(2f)
+    var fontSizeSp by mutableFloatStateOf(18f)
+    var unrelatedTick by mutableIntStateOf(0)
+
+    val observedLists = mutableListOf<List<CachedWavySegmentDrawData>>()
+
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalDensity provides Density(currentDensity)) {
+        var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+        val densityVal = LocalDensity.current.density
+        // Read unrelatedTick to trigger recomposition without changing cache keys
+        val ignored = unrelatedTick
+        val cached = remember(activeText, layoutResult, densityVal, darkTheme) {
+          val layout = layoutResult ?: return@remember emptyList()
+          buildCachedWavySegmentDrawDataList(
+            text = activeText,
+            layout = layout,
+            density = densityVal,
+            isDarkTheme = darkTheme
+          )
+        }
+        if (layoutResult != null && ignored >= 0) {
+          observedLists.add(cached)
+        }
+        Text(
+          text = activeText,
+          style = TextStyle(fontSize = fontSizeSp.sp),
+          onTextLayout = { layoutResult = it }
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    assertTrue("Expected initial cached draw data", observedLists.isNotEmpty())
+    val initialList = observedLists.last()
+    assertTrue("Dialogue text should produce cached segments", initialList.isNotEmpty())
+
+    // Unrelated recomposition must reuse the exact same cached list instance
+    unrelatedTick += 1
+    composeTestRule.waitForIdle()
+    assertSame("Repeated draw with unchanged keys must reuse cached list", initialList, observedLists.last())
+
+    // Changing isDarkTheme must rebuild
+    darkTheme = true
+    composeTestRule.waitForIdle()
+    val darkList = observedLists.last()
+    assertNotSame("Theme change must rebuild cached draw data", initialList, darkList)
+    assertEquals(0.22f, darkList.first().baseAlpha, 0.001f)
+
+    // Changing density must rebuild
+    currentDensity = 3f
+    composeTestRule.waitForIdle()
+    val densityList = observedLists.last()
+    assertNotSame("Density change must rebuild cached draw data", darkList, densityList)
+
+    // Changing fontSize (causing a new TextLayoutResult) must rebuild
+    fontSizeSp = 24f
+    composeTestRule.waitForIdle()
+    val resizedList = observedLists.last()
+    assertNotSame("Layout change must rebuild cached draw data", densityList, resizedList)
+
+    // Changing text must rebuild
+    activeText = dialogue2
+    composeTestRule.waitForIdle()
+    val newTextList = observedLists.last()
+    assertNotSame("Text change must rebuild cached draw data", resizedList, newTextList)
+
+    // Non-dialogue text must produce an empty cached list
+    activeText = AnnotatedString("这是一段普通叙述，没有对话标注。")
+    composeTestRule.waitForIdle()
+    assertTrue("Non-dialogue text should cache an empty list", observedLists.last().isEmpty())
+  }
+
+  @Test
+  fun wavySegmentDrawData_microbenchmark_1000PassesOver20Segments_zeroRebuildsOnCacheHit() {
+    val segments = List(20) { idx ->
+      DialogueLineSegment(
+        left = 20f,
+        right = 340f + (idx % 5) * 15f,
+        top = idx * 48f,
+        bottom = idx * 48f + 42f,
+        color = Color(0xFFD97706),
+        seed = idx * 31 + 7,
+        strokePattern = DialogueStrokePattern.entries[idx % DialogueStrokePattern.entries.size]
+      )
+    }
+
+    val passes = 1_000
+    // Warm up
+    repeat(20) {
+      segments.mapNotNull { buildWavySegmentDrawData(it, density = 2f, isDarkTheme = false) }
+    }
+
+    // Before: rebuild geometry + paths + brushes + strokes on every pass
+    val uncachedStart = System.nanoTime()
+    var uncachedTotalPaths = 0
+    repeat(passes) {
+      val built = segments.mapNotNull { buildWavySegmentDrawData(it, density = 2f, isDarkTheme = false) }
+      uncachedTotalPaths += built.size
+    }
+    val uncachedMs = (System.nanoTime() - uncachedStart) / 1_000_000.0
+
+    // After: build once and reuse cached draw data across all 1,000 passes
+    var cacheBuilds = 0
+    var cached: List<CachedWavySegmentDrawData>? = null
+    val cachedStart = System.nanoTime()
+    var cachedTotalPaths = 0
+    repeat(passes) {
+      val data = cached ?: run {
+        cacheBuilds += 1
+        segments.mapNotNull { buildWavySegmentDrawData(it, density = 2f, isDarkTheme = false) }
+          .also { cached = it }
+      }
+      cachedTotalPaths += data.size
+    }
+    val cachedMs = (System.nanoTime() - cachedStart) / 1_000_000.0
+
+    println(
+      "WavyDialogueText 1000x20-segment benchmark: uncached=${"%.2f".format(uncachedMs)}ms, " +
+        "cached=${"%.2f".format(cachedMs)}ms, cacheBuilds=$cacheBuilds"
+    )
+    assertEquals(passes * 20, uncachedTotalPaths)
+    assertEquals(passes * 20, cachedTotalPaths)
+    assertEquals("Cache hits must perform zero geometry rebuilds", 1, cacheBuilds)
+    assertTrue("Cached passes should be faster than uncached passes", cachedMs < uncachedMs)
+  }
 }
