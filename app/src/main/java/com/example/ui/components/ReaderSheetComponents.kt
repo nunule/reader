@@ -12,11 +12,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,11 +26,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,18 +57,30 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.theme.isPixelStyle
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -242,6 +263,24 @@ fun InteractiveFastScrollbar(
     }
   }
 
+  val sectionStepItems = maxOf(visibleCount, (itemCount / 10).coerceAtLeast(1))
+  val stepFraction = (sectionStepItems.toFloat() / maxFirstIndex.toFloat()).coerceIn(0.05f, 0.5f)
+  fun stepSection(direction: Int) {
+    val nextFraction = (activeFraction + direction * stepFraction).coerceIn(0f, 1f)
+    jumpToFraction(nextFraction)
+  }
+
+  val scrollbarLabel = stringResource(R.string.a11y_toc_scrollbar)
+  val setProgressLabel = stringResource(R.string.a11y_toc_scrollbar_set_progress)
+  val prevSectionLabel = stringResource(R.string.a11y_toc_prev_section)
+  val nextSectionLabel = stringResource(R.string.a11y_toc_next_section)
+  val currentChapterLabel = labelForIndex(previewIndex)
+  val chapterStateDesc = if (currentChapterLabel.isNotBlank()) {
+    "$currentChapterLabel (${previewIndex + 1}/$itemCount)"
+  } else {
+    "${previewIndex + 1}/$itemCount"
+  }
+
   Box(
     modifier = modifier
       .fillMaxHeight()
@@ -254,7 +293,7 @@ fun InteractiveFastScrollbar(
       exit = fadeOut(tween(180)),
       modifier = Modifier
         .align(Alignment.TopEnd)
-        .padding(end = 36.dp)
+        .padding(end = 52.dp, top = 48.dp)
         .offset {
           IntOffset(
             x = 0,
@@ -271,7 +310,7 @@ fun InteractiveFastScrollbar(
         modifier = Modifier.widthIn(min = 96.dp, max = 210.dp)
       ) {
         Text(
-          text = labelForIndex(previewIndex),
+          text = currentChapterLabel,
           fontSize = 12.sp,
           fontWeight = FontWeight.Medium,
           maxLines = 1,
@@ -281,69 +320,141 @@ fun InteractiveFastScrollbar(
       }
     }
 
-    // Touch-friendly 30dp wide invisible hit zone along the right edge for effortless thumb dragging
-    Box(
+    Column(
+      horizontalAlignment = Alignment.End,
       modifier = Modifier
         .align(Alignment.CenterEnd)
         .fillMaxHeight()
-        .width(30.dp)
-        .onSizeChanged { trackHeightPx = it.height }
-        .pointerInput(itemCount, trackHeightPx, thumbHeightPx) {
-          detectTapGestures { offset ->
-            if (trackHeightPx > 0) {
-              val frac = ((offset.y - thumbHeightPx * 0.5f) / travelPx).coerceIn(0f, 1f)
-              jumpToFraction(frac)
+    ) {
+      // Single-pointer Previous Section button (48dp minimum touch target)
+      IconButton(
+        onClick = { stepSection(-1) },
+        enabled = activeFraction > 0.001f,
+        modifier = Modifier
+          .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+          .testTag("toc_scrollbar_prev_section_button")
+      ) {
+        Icon(
+          imageVector = Icons.Default.KeyboardArrowUp,
+          contentDescription = prevSectionLabel,
+          modifier = Modifier.size(20.dp)
+        )
+      }
+
+      // Touch-friendly 30dp wide hit zone along the right edge with full semantics & keyboard navigation
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .width(30.dp)
+          .focusable()
+          .semantics {
+            contentDescription = scrollbarLabel
+            stateDescription = chapterStateDesc
+            progressBarRangeInfo = ProgressBarRangeInfo(
+              current = activeFraction,
+              range = 0f..1f,
+              steps = (itemCount - 2).coerceAtLeast(0)
+            )
+            setProgress(label = setProgressLabel) { targetValue ->
+              jumpToFraction(targetValue)
+              true
             }
           }
-        }
-        .pointerInput(itemCount, trackHeightPx, thumbHeightPx) {
-          detectVerticalDragGestures(
-            onDragStart = { offset ->
-              isDragging = true
+          .onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (event.key) {
+              Key.PageUp -> {
+                stepSection(-1)
+                true
+              }
+              Key.PageDown -> {
+                stepSection(1)
+                true
+              }
+              Key.MoveHome, Key.Home -> {
+                jumpToFraction(0f)
+                true
+              }
+              Key.MoveEnd -> {
+                jumpToFraction(1f)
+                true
+              }
+              else -> false
+            }
+          }
+          .onSizeChanged { trackHeightPx = it.height }
+          .pointerInput(itemCount, trackHeightPx, thumbHeightPx) {
+            detectTapGestures { offset ->
               if (trackHeightPx > 0) {
                 val frac = ((offset.y - thumbHeightPx * 0.5f) / travelPx).coerceIn(0f, 1f)
                 jumpToFraction(frac)
               }
-            },
-            onVerticalDrag = { change, _ ->
-              change.consume()
-              if (trackHeightPx > 0) {
-                val frac = ((change.position.y - thumbHeightPx * 0.5f) / travelPx).coerceIn(0f, 1f)
-                jumpToFraction(frac)
-              }
-            },
-            onDragEnd = { isDragging = false },
-            onDragCancel = { isDragging = false }
-          )
-        }
-        .testTag("toc_fast_scrollbar"),
-      contentAlignment = Alignment.TopEnd
-    ) {
-      // Subtle vertical rail track
-      Box(
-        modifier = Modifier
-          .align(Alignment.CenterEnd)
-          .padding(end = 6.dp)
-          .fillMaxHeight()
-          .width(3.dp)
-          .clip(CircleShape)
-          .background(MaterialTheme.colorScheme.outline)
-      )
+            }
+          }
+          .pointerInput(itemCount, trackHeightPx, thumbHeightPx) {
+            detectVerticalDragGestures(
+              onDragStart = { offset ->
+                isDragging = true
+                if (trackHeightPx > 0) {
+                  val frac = ((offset.y - thumbHeightPx * 0.5f) / travelPx).coerceIn(0f, 1f)
+                  jumpToFraction(frac)
+                }
+              },
+              onVerticalDrag = { change, _ ->
+                change.consume()
+                if (trackHeightPx > 0) {
+                  val frac = ((change.position.y - thumbHeightPx * 0.5f) / travelPx).coerceIn(0f, 1f)
+                  jumpToFraction(frac)
+                }
+              },
+              onDragEnd = { isDragging = false },
+              onDragCancel = { isDragging = false }
+            )
+          }
+          .testTag("toc_fast_scrollbar"),
+        contentAlignment = Alignment.TopEnd
+      ) {
+        // Subtle vertical rail track
+        Box(
+          modifier = Modifier
+            .align(Alignment.CenterEnd)
+            .padding(end = 6.dp)
+            .fillMaxHeight()
+            .width(3.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.outline)
+        )
 
-      // Draggable capsule thumb
-      Box(
+        // Draggable capsule thumb
+        Box(
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(end = 4.dp)
+            .offset { IntOffset(x = 0, y = thumbOffsetY) }
+            .width(if (isDragging) 8.dp else 6.dp)
+            .height(with(density) { thumbHeightPx.toDp() })
+            .clip(CircleShape)
+            .background(
+              if (isDragging) accent
+              else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+            )
+        )
+      }
+
+      // Single-pointer Next Section button (48dp minimum touch target)
+      IconButton(
+        onClick = { stepSection(1) },
+        enabled = activeFraction < 0.999f,
         modifier = Modifier
-          .align(Alignment.TopEnd)
-          .padding(end = 4.dp)
-          .offset { IntOffset(x = 0, y = thumbOffsetY) }
-          .width(if (isDragging) 8.dp else 6.dp)
-          .height(with(density) { thumbHeightPx.toDp() })
-          .clip(CircleShape)
-          .background(
-            if (isDragging) accent
-            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-          )
-      )
+          .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+          .testTag("toc_scrollbar_next_section_button")
+      ) {
+        Icon(
+          imageVector = Icons.Default.KeyboardArrowDown,
+          contentDescription = nextSectionLabel,
+          modifier = Modifier.size(20.dp)
+        )
+      }
     }
   }
 }

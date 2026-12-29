@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -197,7 +198,11 @@ fun PagedReaderView(
   prevStyledBlocks: List<StyledReaderBlock>? = null,
   nextStyledBlocks: List<StyledReaderBlock>? = null,
   onJumpToChapter: (Int) -> Unit = {},
-  onLongPressParagraph: (text: String, startOffset: Int) -> Unit = { _, _ -> }
+  onLongPressParagraph: (text: String, startOffset: Int) -> Unit = { _, _ -> },
+  isAutoReading: Boolean = false,
+  isAutoReadPaused: Boolean = false,
+  onToggleAutoReadPause: (() -> Unit)? = null,
+  keyboardShortcutsEnabled: Boolean = true
 ) {
   val density = LocalDensity.current
   val textMeasurer = rememberTextMeasurer()
@@ -537,7 +542,11 @@ fun PagedReaderView(
           onLongPressParagraph = onLongPressParagraph,
           onRequestPrevChapterEnd = { currentOnPrevChapter() },
           onRequestNextChapter = { currentOnNextChapter() },
-          onPageSettled = reportPage
+          onPageSettled = reportPage,
+          isAutoReading = isAutoReading,
+          isAutoReadPaused = isAutoReadPaused,
+          onToggleAutoReadPause = onToggleAutoReadPause,
+          keyboardShortcutsEnabled = keyboardShortcutsEnabled
         )
       } else {
         StackedPageReader(
@@ -563,7 +572,11 @@ fun PagedReaderView(
           onLongPressParagraph = onLongPressParagraph,
           onRequestPrevChapterEnd = { currentOnPrevChapter() },
           onRequestNextChapter = { currentOnNextChapter() },
-          onPageSettled = reportPage
+          onPageSettled = reportPage,
+          isAutoReading = isAutoReading,
+          isAutoReadPaused = isAutoReadPaused,
+          onToggleAutoReadPause = onToggleAutoReadPause,
+          keyboardShortcutsEnabled = keyboardShortcutsEnabled
         )
       }
     }
@@ -611,10 +624,22 @@ private fun SlidePagerReader(
   onLongPressParagraph: (String, Int) -> Unit,
   onRequestPrevChapterEnd: () -> Unit,
   onRequestNextChapter: () -> Unit,
-  onPageSettled: (Int) -> Unit
+  onPageSettled: (Int) -> Unit,
+  isAutoReading: Boolean = false,
+  isAutoReadPaused: Boolean = false,
+  onToggleAutoReadPause: (() -> Unit)? = null,
+  keyboardShortcutsEnabled: Boolean = true
 ) {
   val scope = rememberCoroutineScope()
   val density = LocalDensity.current
+  val focusRequester = remember { FocusRequester() }
+  val currentOnToggleAutoReadPause by rememberUpdatedState(onToggleAutoReadPause)
+
+  LaunchedEffect(keyboardShortcutsEnabled) {
+    if (keyboardShortcutsEnabled) {
+      runCatching { focusRequester.requestFocus() }
+    }
+  }
 
   val hasPrevBoundary = prevBoundarySlot != null
   val hasNextBoundary = nextBoundarySlot != null
@@ -828,6 +853,26 @@ private fun SlidePagerReader(
     },
     modifier = Modifier
       .fillMaxSize()
+      .readerAccessibilityControls(
+        onPreviousPage = { turnTo(-1) },
+        onNextPage = { turnTo(1) },
+        onToggleControls = { currentOnToggleControls() },
+        onToggleAutoReadPause = currentOnToggleAutoReadPause,
+        isAutoReading = isAutoReading,
+        isAutoReadPaused = isAutoReadPaused,
+        onHighlightParagraph = {
+          val slot = currentSlots.getOrNull(pagerState.currentPage)
+          if (slot != null && slot.chapterIndex == chapterIndex) {
+            val extracted = extractLongPressedParagraph(slot.page, 0.5f)
+              ?: extractLongPressedParagraph(slot.page, 0f)
+            extracted?.let { (para, startOff) ->
+              currentOnLongPressParagraph(para, startOff)
+            }
+          }
+        },
+        keyboardShortcutsEnabled = keyboardShortcutsEnabled,
+        focusRequester = focusRequester
+      )
       .nestedScroll(edgeScrollConnection)
       .pointerInput(renderStyle.settings.tapToTurnPageEnabled, renderStyle.settings.tapZonePreset, chapterIndex) {
         detectTapGestures(
@@ -890,10 +935,22 @@ private fun StackedPageReader(
   onLongPressParagraph: (String, Int) -> Unit,
   onRequestPrevChapterEnd: () -> Unit,
   onRequestNextChapter: () -> Unit,
-  onPageSettled: (Int) -> Unit
+  onPageSettled: (Int) -> Unit,
+  isAutoReading: Boolean = false,
+  isAutoReadPaused: Boolean = false,
+  onToggleAutoReadPause: (() -> Unit)? = null,
+  keyboardShortcutsEnabled: Boolean = true
 ) {
   val scope = rememberCoroutineScope()
   val density = LocalDensity.current
+  val focusRequester = remember { FocusRequester() }
+  val currentOnToggleAutoReadPause by rememberUpdatedState(onToggleAutoReadPause)
+
+  LaunchedEffect(keyboardShortcutsEnabled, mode) {
+    if (keyboardShortcutsEnabled) {
+      runCatching { focusRequester.requestFocus() }
+    }
+  }
 
   var currentPage by remember { mutableIntStateOf(anchoredPageIndex.coerceIn(0, pages.lastIndex.coerceAtLeast(0))) }
   // animProgress in [-1f..1f]: >0 turning forward to next page/chapter, <0 turning backward to prev page/chapter
@@ -1082,6 +1139,26 @@ private fun StackedPageReader(
     modifier = Modifier
       .fillMaxSize()
       .clipToBounds()
+      .readerAccessibilityControls(
+        onPreviousPage = { startTurn(-1) },
+        onNextPage = { startTurn(1) },
+        onToggleControls = { currentOnToggleControls() },
+        onToggleAutoReadPause = currentOnToggleAutoReadPause,
+        isAutoReading = isAutoReading,
+        isAutoReadPaused = isAutoReadPaused,
+        onHighlightParagraph = {
+          val page = currentPages.getOrNull(currentPage.coerceIn(0, currentPages.lastIndex.coerceAtLeast(0)))
+          if (page != null) {
+            val extracted = extractLongPressedParagraph(page, 0.5f)
+              ?: extractLongPressedParagraph(page, 0f)
+            extracted?.let { (para, startOff) ->
+              currentOnLongPressParagraph(para, startOff)
+            }
+          }
+        },
+        keyboardShortcutsEnabled = keyboardShortcutsEnabled,
+        focusRequester = focusRequester
+      )
       .pointerInput(renderStyle.settings.tapToTurnPageEnabled, renderStyle.settings.tapZonePreset, mode, chapterIndex) {
         detectTapGestures(
           onLongPress = { offset ->

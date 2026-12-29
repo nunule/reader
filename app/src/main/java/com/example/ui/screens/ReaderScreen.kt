@@ -27,6 +27,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -46,6 +47,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -134,6 +136,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -145,6 +148,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -162,6 +170,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
 import com.example.data.BookEntity
 import com.example.data.BookmarkEntity
 import com.example.data.ChapterEntity
@@ -193,6 +202,7 @@ import com.example.ui.components.ReaderSearchSheetContent
 import com.example.ui.components.ReaderStatusBar
 import com.example.ui.components.WavyDialogueText
 import com.example.ui.components.isComicBookFormat
+import com.example.ui.components.readerAccessibilityControls
 import com.example.ui.components.resolveTapZoneAction
 import com.example.ui.theme.BrandCoral
 import com.example.viewmodel.PageTurnEvent
@@ -718,6 +728,9 @@ fun ReaderScreen(
 
   val isCurrentBookmarked = bookmarks.any { it.chapterIndex == (chapter?.chapterIndex ?: -1) }
   val accentColor = MaterialTheme.colorScheme.primary
+  val hasModalOpen = showSettingsSheet || showTocSheet || showSearchSheet || highlightTarget != null
+  val highlightParagraphActionLabel = stringResource(R.string.a11y_reader_highlight_paragraph)
+  val autoReadBarDescription = stringResource(R.string.a11y_reader_autoread_bar)
 
   Box(
     modifier = modifier
@@ -750,6 +763,7 @@ fun ReaderScreen(
           lastProgressRatio = ratio
           viewModel.saveComicProgress(chapIdx, pageInChap, ratio)
         },
+        keyboardShortcutsEnabled = !hasModalOpen,
         modifier = Modifier.fillMaxSize()
       )
     } else if (settings.pageTurnMode == PageTurnMode.SCROLL) {
@@ -787,8 +801,38 @@ fun ReaderScreen(
 
       BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val totalHeight = maxHeight
+        val scrollFocusRequester = remember { FocusRequester() }
         LaunchedEffect(totalHeight) {
           viewportHeightPx = with(density) { totalHeight.toPx() }
+        }
+        LaunchedEffect(hasModalOpen) {
+          if (!hasModalOpen) {
+            runCatching { scrollFocusRequester.requestFocus() }
+          }
+        }
+
+        val scrollPrevPage: () -> Unit = {
+          lastInteractionMillis = System.currentTimeMillis()
+          scope.launch {
+            val step = (viewportHeightPx * 0.82f).coerceAtLeast(300f)
+            if (!lazyListState.canScrollBackward) {
+              viewModel.previousChapter(scrollToEnd = true)
+            } else {
+              lazyListState.animateScrollBy(-step)
+            }
+          }
+        }
+
+        val scrollNextPage: () -> Unit = {
+          lastInteractionMillis = System.currentTimeMillis()
+          scope.launch {
+            val step = (viewportHeightPx * 0.82f).coerceAtLeast(300f)
+            if (!lazyListState.canScrollForward) {
+              viewModel.nextChapter()
+            } else {
+              lazyListState.animateScrollBy(step)
+            }
+          }
         }
 
         val handleScrollTap: (Float) -> Unit = { tapFractionX ->
@@ -804,26 +848,8 @@ fun ReaderScreen(
                 tapToTurnEnabled = settings.tapToTurnPageEnabled
               )
             ) {
-              -1 -> {
-                scope.launch {
-                  val step = (viewportHeightPx * 0.82f).coerceAtLeast(300f)
-                  if (!lazyListState.canScrollBackward) {
-                    viewModel.previousChapter(scrollToEnd = true)
-                  } else {
-                    lazyListState.animateScrollBy(-step)
-                  }
-                }
-              }
-              1 -> {
-                scope.launch {
-                  val step = (viewportHeightPx * 0.82f).coerceAtLeast(300f)
-                  if (!lazyListState.canScrollForward) {
-                    viewModel.nextChapter()
-                  } else {
-                    lazyListState.animateScrollBy(step)
-                  }
-                }
-              }
+              -1 -> scrollPrevPage()
+              1 -> scrollNextPage()
               else -> showControls = !showControls
             }
           }
@@ -843,6 +869,15 @@ fun ReaderScreen(
               chapterTitle = chapter!!.title,
               existing = existing
             )
+          }
+        }
+
+        val highlightFirstParagraph: () -> Unit = {
+          val firstTextBlock = styledBlocks
+            .filterIsInstance<StyledReaderBlock.Text>()
+            .firstOrNull { it.content.text.isNotBlank() }
+          if (firstTextBlock != null) {
+            openHighlightForParagraph(firstTextBlock.content.text, firstTextBlock.startOffset)
           }
         }
 
@@ -888,6 +923,25 @@ fun ReaderScreen(
           ),
           modifier = Modifier
             .fillMaxSize()
+            .readerAccessibilityControls(
+              onPreviousPage = scrollPrevPage,
+              onNextPage = scrollNextPage,
+              onScrollUp = scrollPrevPage,
+              onScrollDown = scrollNextPage,
+              onToggleControls = {
+                lastInteractionMillis = System.currentTimeMillis()
+                showControls = !showControls
+              },
+              onToggleAutoReadPause = {
+                lastInteractionMillis = System.currentTimeMillis()
+                isAutoReadPaused = !isAutoReadPaused
+              },
+              isAutoReading = isAutoReading,
+              isAutoReadPaused = isAutoReadPaused,
+              onHighlightParagraph = highlightFirstParagraph,
+              keyboardShortcutsEnabled = !hasModalOpen,
+              focusRequester = scrollFocusRequester
+            )
             .pointerInput(settings.tapToTurnPageEnabled, settings.tapZonePreset, isAutoReading) {
               detectTapGestures { offset ->
                 val width = size.width.coerceAtLeast(1).toFloat()
@@ -927,6 +981,14 @@ fun ReaderScreen(
                   modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = readerRenderSettings.paragraphSpacing)
+                    .semantics(mergeDescendants = true) {
+                      customActions = listOf(
+                        CustomAccessibilityAction(highlightParagraphActionLabel) {
+                          openHighlightForParagraph(block.content.text, block.startOffset)
+                          true
+                        }
+                      )
+                    }
                     .pointerInput(block.startOffset, block.content.text, settings.tapToTurnPageEnabled, settings.tapZonePreset, isAutoReading) {
                       detectTapGestures(
                         onLongPress = {
@@ -1164,6 +1226,13 @@ fun ReaderScreen(
               )
             }
           },
+          isAutoReading = isAutoReading,
+          isAutoReadPaused = isAutoReadPaused,
+          onToggleAutoReadPause = {
+            lastInteractionMillis = System.currentTimeMillis()
+            isAutoReadPaused = !isAutoReadPaused
+          },
+          keyboardShortcutsEnabled = !hasModalOpen,
           modifier = Modifier.fillMaxSize()
         )
       }
@@ -1184,9 +1253,9 @@ fun ReaderScreen(
       )
     }
 
-    // Floating Auto-Read Mini Control Capsule
+    // Floating Auto-Read Mini Control Capsule — always mounted and focusable while isAutoReading is true
     AnimatedVisibility(
-      visible = !isComicBook && isAutoReading && showAutoReadMiniBar,
+      visible = !isComicBook && isAutoReading,
       enter = fadeIn() + slideInVertically { it },
       exit = fadeOut() + slideOutVertically { it },
       modifier = Modifier
@@ -1200,7 +1269,10 @@ fun ReaderScreen(
         shape = CircleShape,
         shadowElevation = if (pixelStyle) 4.dp else 8.dp,
         border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.testTag("autoread_mini_bar")
+        modifier = Modifier
+          .focusable()
+          .semantics { contentDescription = autoReadBarDescription }
+          .testTag("autoread_mini_bar")
       ) {
         Row(
           modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -1209,7 +1281,9 @@ fun ReaderScreen(
         ) {
           IconButton(
             onClick = { isAutoReadPaused = !isAutoReadPaused },
-            modifier = Modifier.testTag("autoread_toggle_pause_button")
+            modifier = Modifier
+              .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+              .testTag("autoread_toggle_pause_button")
           ) {
             Icon(
               imageVector = if (isAutoReadPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
@@ -1261,7 +1335,9 @@ fun ReaderScreen(
               isAutoReadPaused = false
               showAutoReadMiniBar = false
             },
-            modifier = Modifier.testTag("autoread_stop_button")
+            modifier = Modifier
+              .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+              .testTag("autoread_stop_button")
           ) {
             Icon(Icons.Default.Close, contentDescription = "退出自动阅读", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
           }
