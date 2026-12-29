@@ -82,6 +82,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.ui.components.AccessibleColorSwatchRow
+import com.example.ui.components.ColorSwatchOption
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -1508,10 +1510,25 @@ fun ModernCoverEditorDialog(
   val onAccent = MaterialTheme.colorScheme.onPrimary
   val hairline = MaterialTheme.colorScheme.outlineVariant
 
-  val colorOptions = listOf(
-    "#27272A", "#334155", "#3F4E4F", "#4A5568",
-    "#57534E", "#6B4E4E", "#3B4A59", "#4B5548", "#18181B"
-  )
+  val colorOptions = remember {
+    listOf(
+      "#27272A" to "曜石炭",
+      "#334155" to "深岩灰",
+      "#3F4E4F" to "黛青绿",
+      "#4A5568" to "蓝灰石",
+      "#57534E" to "暖褐灰",
+      "#6B4E4E" to "绛红褐",
+      "#3B4A59" to "靛海蓝",
+      "#4B5548" to "苔藓绿",
+      "#18181B" to "墨玉黑"
+    ).map { (hex, label) ->
+      ColorSwatchOption(
+        value = hex,
+        label = label,
+        color = Color(android.graphics.Color.parseColor(hex))
+      )
+    }
+  }
   val patternOptions = listOf(
     "MINIMAL" to "极简",
     "CLASSIC" to "双框",
@@ -1596,39 +1613,19 @@ fun ModernCoverEditorDialog(
         )
         Spacer(modifier = Modifier.height(8.dp))
 
-        LazyRow(
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        AccessibleColorSwatchRow(
+          options = colorOptions,
+          selectedValue = selectedColorHex,
+          onSelect = { hex ->
+            selectedColorHex = hex
+            if (previewBytes != null) resetCustomImage = true
+          },
+          swatchSize = 36.dp,
+          spacing = 10.dp,
+          scrollable = true,
+          checkmarkSize = 18.dp,
           modifier = Modifier.fillMaxWidth()
-        ) {
-          items(colorOptions) { hex ->
-            val color = Color(android.graphics.Color.parseColor(hex))
-            val isSelected = selectedColorHex.equals(hex, ignoreCase = true)
-            Box(
-              modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(color)
-                .clickable {
-                  selectedColorHex = hex
-                  if (previewBytes != null) resetCustomImage = true
-                }
-                .then(
-                  if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier
-                ),
-              contentAlignment = Alignment.Center
-            ) {
-              if (isSelected) {
-                Icon(
-                  Icons.Default.Check,
-                  contentDescription = null,
-                  tint = Color.White,
-                  modifier = Modifier.size(18.dp)
-                )
-              }
-            }
-          }
-        }
+        )
 
         Spacer(modifier = Modifier.height(16.dp))
 

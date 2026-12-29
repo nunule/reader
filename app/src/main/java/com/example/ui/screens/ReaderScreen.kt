@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -98,6 +99,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import com.example.ui.components.AccessibleColorSwatchRow
+import com.example.ui.components.AccessibleSlider
+import com.example.ui.components.AccessibleSwitchRow
+import com.example.ui.components.ColorSwatchOption
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
@@ -1300,10 +1305,16 @@ fun ReaderScreen(
                 )
               }
               Spacer(modifier = Modifier.width(10.dp))
-              Slider(
+              AccessibleSlider(
                 value = sliderFloat.coerceIn(0f, maxIndex.toFloat()),
                 onValueChange = { raw ->
                   scrubbingFloat = raw.coerceIn(0f, (chapters.size - 1).toFloat())
+                },
+                contentDescription = "章节进度",
+                stateDescription = if (!previewTitle.isNullOrBlank()) {
+                  "第 ${displayedIndex + 1} 章，共 ${chapters.size} 章，$previewTitle"
+                } else {
+                  "第 ${displayedIndex + 1} 章，共 ${chapters.size} 章"
                 },
                 onValueChangeFinished = {
                   val target = scrubbingFloat?.let { kotlin.math.round(it).toInt().coerceIn(0, chapters.size - 1) }
@@ -1956,43 +1967,29 @@ fun ReaderSettingsSheetContent(
           )
           Spacer(modifier = Modifier.height(6.dp))
 
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("开启首行缩进", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-              Text(
-                text = if (settings.effectiveIndentChars > 0) {
-                  "每段首行缩进 ${settings.effectiveIndentChars} 个字符（默认 2 字符）"
+          AccessibleSwitchRow(
+            title = "开启首行缩进",
+            subtitle = if (settings.effectiveIndentChars > 0) {
+              "每段首行缩进 ${settings.effectiveIndentChars} 个字符（默认 2 字符）"
+            } else {
+              "已关闭首行缩进，段落顶格对齐"
+            },
+            checked = settings.effectiveIndentChars > 0,
+            onCheckedChange = { isChecked ->
+              onUpdateSettings { s ->
+                if (isChecked) {
+                  s.copy(
+                    paragraphIndentEnabled = true,
+                    paragraphIndentChars = if (s.paragraphIndentChars <= 0) 2 else s.paragraphIndentChars
+                  )
                 } else {
-                  "已关闭首行缩进，段落顶格对齐"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-            Switch(
-              checked = settings.effectiveIndentChars > 0,
-              onCheckedChange = { isChecked ->
-                onUpdateSettings { s ->
-                  if (isChecked) {
-                    s.copy(
-                      paragraphIndentEnabled = true,
-                      paragraphIndentChars = if (s.paragraphIndentChars <= 0) 2 else s.paragraphIndentChars
-                    )
-                  } else {
-                    s.copy(paragraphIndentEnabled = false)
-                  }
+                  s.copy(paragraphIndentEnabled = false)
                 }
-              },
-              colors = switchColors,
-              modifier = Modifier.testTag("paragraph_indent_switch")
-            )
-          }
+              }
+            },
+            colors = switchColors,
+            switchTestTag = "paragraph_indent_switch"
+          )
 
           Spacer(modifier = Modifier.height(6.dp))
 
@@ -2316,26 +2313,21 @@ fun ReaderSettingsSheetContent(
                 )
               }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Text(
-                text = "跟随系统",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(end = 6.dp)
-              )
-              Switch(
-                checked = settings.useSystemBrightness,
-                onCheckedChange = { follow ->
-                  onUpdateSettings { it.copy(useSystemBrightness = follow) }
-                },
-                colors = switchColors,
-                modifier = Modifier.testTag("brightness_system_switch")
-              )
-            }
+            AccessibleSwitchRow(
+              title = "跟随系统",
+              checked = settings.useSystemBrightness,
+              onCheckedChange = { follow ->
+                onUpdateSettings { it.copy(useSystemBrightness = follow) }
+              },
+              compact = true,
+              colors = switchColors,
+              switchTestTag = "brightness_system_switch"
+            )
           }
 
-          Slider(
-            value = settings.readerBrightness.coerceIn(0.05f, 1.0f),
+          val clampedBrightness = settings.readerBrightness.coerceIn(0.05f, 1.0f)
+          AccessibleSlider(
+            value = clampedBrightness,
             onValueChange = { level ->
               onUpdateSettings {
                 it.copy(
@@ -2343,6 +2335,12 @@ fun ReaderSettingsSheetContent(
                   readerBrightness = level.coerceIn(0.05f, 1.0f)
                 )
               }
+            },
+            contentDescription = "阅读亮度",
+            stateDescription = if (settings.useSystemBrightness) {
+              "跟随系统亮度"
+            } else {
+              "${(clampedBrightness * 100).toInt()}%"
             },
             valueRange = 0.05f..1.0f,
             colors = SliderDefaults.colors(
@@ -2405,60 +2403,32 @@ fun ReaderSettingsSheetContent(
           Spacer(modifier = Modifier.height(10.dp))
 
           // Full-screen Immersive Toggle
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("全屏沉浸模式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-              Text(
-                "阅读时隐藏顶部系统状态栏，轻触屏幕中央呼出菜单时恢复",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-            Switch(
-              checked = settings.fullScreenImmersive,
-              onCheckedChange = { enabled ->
-                onUpdateSettings { it.copy(fullScreenImmersive = enabled) }
-              },
-              colors = switchColors,
-              modifier = Modifier.testTag("fullscreen_immersive_switch")
-            )
-          }
+          AccessibleSwitchRow(
+            title = "全屏沉浸模式",
+            subtitle = "阅读时隐藏顶部系统状态栏，轻触屏幕中央呼出菜单时恢复",
+            checked = settings.fullScreenImmersive,
+            onCheckedChange = { enabled ->
+              onUpdateSettings { it.copy(fullScreenImmersive = enabled) }
+            },
+            colors = switchColors,
+            switchTestTag = "fullscreen_immersive_switch"
+          )
 
           Spacer(modifier = Modifier.height(6.dp))
           HorizontalDivider(thickness = 0.5.dp, color = hairline)
           Spacer(modifier = Modifier.height(10.dp))
 
           // Bottom Persistent Status Bar Master + 4 Individual Toggles
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("底部常驻信息栏", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-              Text(
-                "全屏阅读时在页脚展示时间、电量、页码与全书进度",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-            Switch(
-              checked = settings.showBottomStatusBar,
-              onCheckedChange = { enabled ->
-                onUpdateSettings { it.copy(showBottomStatusBar = enabled) }
-              },
-              colors = switchColors,
-              modifier = Modifier.testTag("bottom_status_bar_switch")
-            )
-          }
+          AccessibleSwitchRow(
+            title = "底部常驻信息栏",
+            subtitle = "全屏阅读时在页脚展示时间、电量、页码与全书进度",
+            checked = settings.showBottomStatusBar,
+            onCheckedChange = { enabled ->
+              onUpdateSettings { it.copy(showBottomStatusBar = enabled) }
+            },
+            colors = switchColors,
+            switchTestTag = "bottom_status_bar_switch"
+          )
 
           if (settings.showBottomStatusBar) {
             Spacer(modifier = Modifier.height(6.dp))
@@ -2589,49 +2559,25 @@ fun ReaderSettingsSheetContent(
           )
           Spacer(modifier = Modifier.height(6.dp))
 
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("音量键翻页", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-              Text("音量加向上前翻，音量减向后翻页", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Switch(
-              checked = settings.volumeKeyPagingEnabled,
-              onCheckedChange = { isChecked ->
-                onUpdateSettings { it.copy(volumeKeyPagingEnabled = isChecked) }
-              },
-              colors = switchColors
-            )
-          }
+          AccessibleSwitchRow(
+            title = "音量键翻页",
+            subtitle = "音量加向上前翻，音量减向后翻页",
+            checked = settings.volumeKeyPagingEnabled,
+            onCheckedChange = { isChecked ->
+              onUpdateSettings { it.copy(volumeKeyPagingEnabled = isChecked) }
+            },
+            colors = switchColors
+          )
 
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("点击屏幕两侧翻页", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-              Text(
-                settings.tapZonePreset.description,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-            Switch(
-              checked = settings.tapToTurnPageEnabled,
-              onCheckedChange = { isChecked ->
-                onUpdateSettings { it.copy(tapToTurnPageEnabled = isChecked) }
-              },
-              colors = switchColors
-            )
-          }
+          AccessibleSwitchRow(
+            title = "点击屏幕两侧翻页",
+            subtitle = settings.tapZonePreset.description,
+            checked = settings.tapToTurnPageEnabled,
+            onCheckedChange = { isChecked ->
+              onUpdateSettings { it.copy(tapToTurnPageEnabled = isChecked) }
+            },
+            colors = switchColors
+          )
 
           if (settings.tapToTurnPageEnabled) {
             Spacer(modifier = Modifier.height(10.dp))
@@ -2698,55 +2644,34 @@ fun ReaderSettingsSheetContent(
 
         // ==================== TAB 3: 对话 ====================
         else -> {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("角色对话彩笔波浪高亮", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-              Text(
-                "柔和水彩笔波浪涂色 · 支持引号与 「」『』 括号",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-            Switch(
-              checked = settings.dialogueHighlightEnabled,
-              onCheckedChange = { enabled ->
-                onUpdateSettings { it.copy(dialogueHighlightEnabled = enabled) }
-              },
-              colors = switchColors
-            )
-          }
+          AccessibleSwitchRow(
+            title = "角色对话彩笔波浪高亮",
+            subtitle = "柔和水彩笔波浪涂色 · 支持引号与 「」『』 括号",
+            checked = settings.dialogueHighlightEnabled,
+            onCheckedChange = { enabled ->
+              onUpdateSettings { it.copy(dialogueHighlightEnabled = enabled) }
+            },
+            titleFontWeight = FontWeight.SemiBold,
+            contentPadding = PaddingValues(0.dp),
+            colors = switchColors
+          )
 
           if (settings.dialogueHighlightEnabled) {
             Spacer(modifier = Modifier.height(10.dp))
             HorizontalDivider(thickness = 0.5.dp, color = hairline)
             Spacer(modifier = Modifier.height(10.dp))
 
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text("多角色自动轮换配色", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Text(
-                  "按对话顺序轮换颜色，便于区分说话人",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-              }
-              Switch(
-                checked = settings.cycleSpeakerColors,
-                onCheckedChange = { cycle ->
-                  onUpdateSettings { it.copy(cycleSpeakerColors = cycle) }
-                },
-                colors = switchColors,
-                modifier = Modifier.testTag("cycle_speaker_colors_switch")
-              )
-            }
+            AccessibleSwitchRow(
+              title = "多角色自动轮换配色",
+              subtitle = "按对话顺序轮换颜色，便于区分说话人",
+              checked = settings.cycleSpeakerColors,
+              onCheckedChange = { cycle ->
+                onUpdateSettings { it.copy(cycleSpeakerColors = cycle) }
+              },
+              contentPadding = PaddingValues(0.dp),
+              colors = switchColors,
+              switchTestTag = "cycle_speaker_colors_switch"
+            )
 
             Spacer(modifier = Modifier.height(12.dp))
             Text(
@@ -2755,32 +2680,24 @@ fun ReaderSettingsSheetContent(
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-              dialogueColors.forEach { (hex, label) ->
-                val color = Color(android.graphics.Color.parseColor(hex))
-                val selected = settings.dialogueColorHex.equals(hex, ignoreCase = true)
-                Box(
-                  modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(color)
-                    .then(
-                      if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                      else Modifier
-                    )
-                    .clickable { onUpdateSettings { it.copy(dialogueColorHex = hex) } },
-                  contentAlignment = Alignment.Center
-                ) {
-                  if (selected) {
-                    Icon(Icons.Default.Check, contentDescription = label, tint = Color.White, modifier = Modifier.size(16.dp))
-                  }
-                }
+            val dialogueColorOptions = remember(dialogueColors) {
+              dialogueColors.map { (hex, label) ->
+                ColorSwatchOption(
+                  value = hex,
+                  label = label,
+                  color = Color(android.graphics.Color.parseColor(hex))
+                )
               }
             }
+            AccessibleColorSwatchRow(
+              options = dialogueColorOptions,
+              selectedValue = settings.dialogueColorHex,
+              onSelect = { hex -> onUpdateSettings { it.copy(dialogueColorHex = hex) } },
+              swatchSize = 34.dp,
+              spacing = 12.dp,
+              checkmarkSize = 16.dp,
+              modifier = Modifier.fillMaxWidth()
+            )
 
             Spacer(modifier = Modifier.height(14.dp))
             HorizontalDivider(thickness = 0.5.dp, color = hairline)
@@ -2861,29 +2778,14 @@ fun ReaderSettingsSheetContent(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-              dialogueColors.forEach { (hex, label) ->
-                val c = Color(android.graphics.Color.parseColor(hex))
-                val selected = newSpeakerColorHex.equals(hex, ignoreCase = true)
-                Box(
-                  modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(c)
-                    .then(
-                      if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                      else Modifier
-                    )
-                    .clickable { newSpeakerColorHex = hex },
-                  contentAlignment = Alignment.Center
-                ) {
-                  if (selected) {
-                    Icon(Icons.Default.Check, contentDescription = "选择$label", tint = Color.White, modifier = Modifier.size(14.dp))
-                  }
-                }
-              }
-            }
+            AccessibleColorSwatchRow(
+              options = dialogueColorOptions,
+              selectedValue = newSpeakerColorHex,
+              onSelect = { hex -> newSpeakerColorHex = hex },
+              swatchSize = 26.dp,
+              spacing = 10.dp,
+              checkmarkSize = 14.dp
+            )
           }
         }
       }
