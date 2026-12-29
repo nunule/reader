@@ -18,7 +18,7 @@ val LocalAppUiStyle = staticCompositionLocalOf { AppUiStyle.APPLE_LIQUID_GLASS }
 val isPixelStyle: Boolean
   @Composable get() = LocalAppUiStyle.current == AppUiStyle.PIXEL_MATERIAL_YOU
 
-private val DarkColorScheme = darkColorScheme(
+internal val DarkColorScheme = darkColorScheme(
   primary = md_theme_dark_primary,
   onPrimary = md_theme_dark_onPrimary,
   primaryContainer = md_theme_dark_primaryContainer,
@@ -32,10 +32,11 @@ private val DarkColorScheme = darkColorScheme(
   surfaceVariant = md_theme_dark_surfaceVariant,
   onSurfaceVariant = md_theme_dark_onSurfaceVariant,
   outline = md_theme_dark_outline,
-  outlineVariant = md_theme_dark_outlineVariant
+  outlineVariant = md_theme_dark_outlineVariant,
+  inversePrimary = md_theme_dark_inversePrimary
 )
 
-private val LightColorScheme = lightColorScheme(
+internal val LightColorScheme = lightColorScheme(
   primary = md_theme_light_primary,
   onPrimary = md_theme_light_onPrimary,
   primaryContainer = md_theme_light_primaryContainer,
@@ -49,10 +50,11 @@ private val LightColorScheme = lightColorScheme(
   surfaceVariant = md_theme_light_surfaceVariant,
   onSurfaceVariant = md_theme_light_onSurfaceVariant,
   outline = md_theme_light_outline,
-  outlineVariant = md_theme_light_outlineVariant
+  outlineVariant = md_theme_light_outlineVariant,
+  inversePrimary = md_theme_light_inversePrimary
 )
 
-private val PixelDarkColorScheme = darkColorScheme(
+internal val PixelDarkColorScheme = darkColorScheme(
   primary = pixel_dark_primary,
   onPrimary = pixel_dark_onPrimary,
   primaryContainer = pixel_dark_primaryContainer,
@@ -82,7 +84,7 @@ private val PixelDarkColorScheme = darkColorScheme(
   inverseOnSurface = pixel_dark_inverseOnSurface
 )
 
-private val PixelLightColorScheme = lightColorScheme(
+internal val PixelLightColorScheme = lightColorScheme(
   primary = pixel_light_primary,
   onPrimary = pixel_light_onPrimary,
   primaryContainer = pixel_light_primaryContainer,

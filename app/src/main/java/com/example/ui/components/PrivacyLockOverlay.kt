@@ -322,7 +322,7 @@ fun PrivacyLockOverlay(
         Surface(
           color = if (pixelStyle) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
           shape = CircleShape,
-          border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+          border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
           modifier = Modifier.size(64.dp)
         ) {
           Box(contentAlignment = Alignment.Center) {

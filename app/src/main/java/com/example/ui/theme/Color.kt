@@ -47,9 +47,10 @@ val md_theme_light_onBackground = Color(0xFF18181B)
 val md_theme_light_surface = Color(0xFFFFFFFF)
 val md_theme_light_onSurface = Color(0xFF18181B)
 val md_theme_light_surfaceVariant = Color(0xFFEFEFF2)
-val md_theme_light_onSurfaceVariant = Color(0xFF71717A)
+val md_theme_light_onSurfaceVariant = Color(0xFF595962)
 val md_theme_light_outline = Color(0xFF71717A)
 val md_theme_light_outlineVariant = Color(0xFFE4E4E7)
+val md_theme_light_inversePrimary = Color(0xFFFF9B85)
 
 // Dark Theme — True Matte Obsidian & Silver Ink
 val md_theme_dark_primary = Color(0xFFF4F4F5)
@@ -66,6 +67,7 @@ val md_theme_dark_surfaceVariant = Color(0xFF202024)
 val md_theme_dark_onSurfaceVariant = Color(0xFFA1A1AA)
 val md_theme_dark_outline = Color(0xFF8E8E93)
 val md_theme_dark_outlineVariant = Color(0xFF27272A)
+val md_theme_dark_inversePrimary = Color(0xFF9B2C18)
 
 // ============================================================================
 // Google Pixel Material You (Material 3 Expressive) Tonal Palette
