@@ -12,6 +12,7 @@ import com.example.backup.RestoreMode
 import com.example.data.AppDatabase
 import com.example.data.BookDao
 import com.example.data.BookEntity
+import com.example.data.BookSummary
 import com.example.data.BookmarkEntity
 import com.example.data.ChapterEntity
 import com.example.data.ChapterSummary
@@ -36,6 +37,7 @@ import com.example.preferences.SYSTEM_FONT_ID
 import com.example.preferences.UserProfile
 import com.example.reader.engine.ChapterContentEngine
 import com.example.reader.engine.ChineseScriptConverter
+import com.example.ui.components.BookCoverCache
 import com.example.ui.components.EpubImageCache
 import com.example.ui.components.isComicBookFormat
 import kotlinx.coroutines.CoroutineDispatcher
@@ -143,7 +145,8 @@ class ReaderViewModel internal constructor(
   private val bookDao: BookDao = db.bookDao(),
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
-  seedSampleBooksOnInit: Boolean = true
+  seedSampleBooksOnInit: Boolean = true,
+  private val progressDebounceMs: Long = SCROLL_PROGRESS_DEBOUNCE_MS
 ) : AndroidViewModel(application) {
   constructor(application: Application) : this(
     application = application,
@@ -151,6 +154,10 @@ class ReaderViewModel internal constructor(
   )
 
   private val prefsManager = PreferencesManager(application)
+
+  companion object {
+    internal const val SCROLL_PROGRESS_DEBOUNCE_MS = 500L
+  }
 
   // Navigation & Screen State
   private val _currentTab = MutableStateFlow(NavigationTab.BOOKSHELF)
@@ -256,8 +263,8 @@ class ReaderViewModel internal constructor(
   private val _selectedBookIds = MutableStateFlow<Set<Long>>(emptySet())
   val selectedBookIds: StateFlow<Set<Long>> = _selectedBookIds.asStateFlow()
 
-  private val _editingMetadataBook = MutableStateFlow<BookEntity?>(null)
-  val editingMetadataBook: StateFlow<BookEntity?> = _editingMetadataBook.asStateFlow()
+  private val _editingMetadataBook = MutableStateFlow<BookSummary?>(null)
+  val editingMetadataBook: StateFlow<BookSummary?> = _editingMetadataBook.asStateFlow()
 
   // Cover Editing Dialog
   private val _editingCoverBook = MutableStateFlow<BookEntity?>(null)
@@ -270,8 +277,8 @@ class ReaderViewModel internal constructor(
   private val _userProfile = MutableStateFlow(prefsManager.loadProfile())
   val userProfile: StateFlow<UserProfile> = _userProfile.asStateFlow()
 
-  // Raw books from DB
-  val allBooks: StateFlow<List<BookEntity>> = bookDao.getAllBooks()
+  // Lightweight book summaries from DB (excludes coverImageData BLOBs)
+  val allBooks: StateFlow<List<BookSummary>> = bookDao.getAllBookSummaries()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   // Chapter counts per book for bookshelf progress bars & completed book count
@@ -289,7 +296,7 @@ class ReaderViewModel internal constructor(
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), listOf(ShelfGroupKeys.ALL, ShelfGroupKeys.FAVORITES, ShelfGroupKeys.COMICS))
 
   // Filtered & Sorted Books (Pinned books always appear first)
-  val displayedBooks: StateFlow<List<BookEntity>> = combine(
+  val displayedBooks: StateFlow<List<BookSummary>> = combine(
     allBooks,
     _filterType,
     _selectedShelfGroup,
@@ -298,7 +305,7 @@ class ReaderViewModel internal constructor(
     searchQuery
   ) { args ->
     @Suppress("UNCHECKED_CAST")
-    val books = args[0] as List<BookEntity>
+    val books = args[0] as List<BookSummary>
     val filterMode = args[1] as BookshelfFilterType
     val group = args[2] as String
     val author = args[3] as String?
@@ -329,13 +336,13 @@ class ReaderViewModel internal constructor(
           it.category.contains(query, ignoreCase = true)
       }
     }
-    val secondaryComparator: Comparator<BookEntity> = when (sort) {
+    val secondaryComparator: Comparator<BookSummary> = when (sort) {
       SortMode.DATE_ADDED -> compareByDescending { it.createdAt }
       SortMode.LAST_READ -> compareByDescending { it.lastReadAt }
       SortMode.TITLE -> compareBy { it.title }
     }
     filtered.sortedWith(
-      compareByDescending<BookEntity> { it.isPinned }.then(secondaryComparator)
+      compareByDescending<BookSummary> { it.isPinned }.then(secondaryComparator)
     )
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -365,8 +372,13 @@ class ReaderViewModel internal constructor(
   private var lastScrollRatioByChapter = mutableMapOf<Int, Float>()
   private var isTimerPaused: Boolean = false
   private var lastSavedScrollOffset: Int = -1
+  private var pendingScrollOffset: Int? = null
+  private var saveProgressJob: Job? = null
   private var saveSettingsJob: Job? = null
   private var saveProfileJob: Job? = null
+
+  internal val currentSessionScrolledChars: Int
+    get() = sessionScrolledChars
 
   init {
     if (seedSampleBooksOnInit) {
@@ -483,12 +495,13 @@ class ReaderViewModel internal constructor(
     }
   }
 
-  fun togglePinBook(book: BookEntity) {
+  fun togglePinBook(book: BookSummary) {
     val nextPinned = !book.isPinned
-    val updated = book.copy(isPinned = nextPinned)
-    if (_activeBook.value?.id == updated.id) _activeBook.value = updated
+    _activeBook.value?.let { active ->
+      if (active.id == book.id) _activeBook.value = active.copy(isPinned = nextPinned)
+    }
     viewModelScope.launch(Dispatchers.IO) {
-      bookDao.updateBook(updated)
+      bookDao.updateBooksPinned(listOf(book.id), nextPinned)
     }
     _uiMessages.tryEmit(UiMessage(if (nextPinned) "已置顶《${book.title}》" else "已取消置顶"))
   }
@@ -522,11 +535,12 @@ class ReaderViewModel internal constructor(
     viewModelScope.launch(Dispatchers.IO) {
       targets.forEach { cleanupBookFiles(it.id) }
       bookDao.deleteBooksByIds(ids.toList())
+      ids.forEach { BookCoverCache.evict(it) }
     }
     _uiMessages.tryEmit(UiMessage("已移出 ${ids.size} 本书籍"))
   }
 
-  fun openMetadataEditor(book: BookEntity) {
+  fun openMetadataEditor(book: BookSummary) {
     _editingMetadataBook.value = book
   }
 
@@ -534,15 +548,18 @@ class ReaderViewModel internal constructor(
     _editingMetadataBook.value = null
   }
 
-  fun saveBookMetadata(book: BookEntity, newTitle: String, newAuthor: String, newCategory: String) {
+  fun saveBookMetadata(book: BookSummary, newTitle: String, newAuthor: String, newCategory: String) {
     val cleanTitle = newTitle.trim().ifBlank { book.title }
     val cleanAuthor = newAuthor.trim().ifBlank { "佚名" }
     val cleanCategory = newCategory.trim().ifBlank { "已导入" }
-    val updated = book.copy(title = cleanTitle, author = cleanAuthor, category = cleanCategory)
-    if (_activeBook.value?.id == updated.id) _activeBook.value = updated
+    _activeBook.value?.let { active ->
+      if (active.id == book.id) {
+        _activeBook.value = active.copy(title = cleanTitle, author = cleanAuthor, category = cleanCategory)
+      }
+    }
     _editingMetadataBook.value = null
     viewModelScope.launch(Dispatchers.IO) {
-      bookDao.updateBook(updated)
+      bookDao.updateBookMetadata(book.id, cleanTitle, cleanAuthor, cleanCategory)
     }
     _uiMessages.tryEmit(UiMessage("已更新书籍信息"))
   }
@@ -615,6 +632,13 @@ class ReaderViewModel internal constructor(
 
   // --- Book Opening & Reading Engine ---
 
+  fun openBook(book: BookSummary) {
+    viewModelScope.launch {
+      val fullBook = withContext(Dispatchers.IO) { bookDao.getBookById(book.id) } ?: return@launch
+      openBook(fullBook)
+    }
+  }
+
   private fun applyChapterWindow(activeIndex: Int, chaptersByIndex: Map<Int, ChapterEntity>) {
     val bounded = linkedMapOf<Int, ChapterEntity>()
     for (idx in (activeIndex - 1)..(activeIndex + 1)) {
@@ -634,6 +658,9 @@ class ReaderViewModel internal constructor(
   }
 
   fun openBook(book: BookEntity) {
+    saveProgressJob?.cancel()
+    saveProgressJob = null
+    pendingScrollOffset = null
     chaptersJob?.cancel()
     chapterLoadJob?.cancel()
     bookmarksJob?.cancel()
@@ -731,7 +758,7 @@ class ReaderViewModel internal constructor(
     startReadingTimer()
   }
 
-  fun closeReader(currentScrollOffset: Int = lastSavedScrollOffset.coerceAtLeast(0)) {
+  fun closeReader(currentScrollOffset: Int = (pendingScrollOffset ?: lastSavedScrollOffset).coerceAtLeast(0)) {
     flushPendingPreferences()
     saveReadingProgress(currentScrollOffset, force = true)
     stopReadingTimer(flush = true)
@@ -760,7 +787,7 @@ class ReaderViewModel internal constructor(
     val chapter = _activeChapter.value ?: return
     val safeOffset = scrollOffset.coerceAtLeast(0)
 
-    // Track scroll-based character reading delta
+    // Track scroll-based character reading delta synchronously so reading statistics stay exact
     if (maxScroll > 0 && chapter.characterCount > 0) {
       val currentRatio = (safeOffset.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
       val prevRatio = lastScrollRatioByChapter[chapter.chapterIndex] ?: currentRatio
@@ -771,18 +798,45 @@ class ReaderViewModel internal constructor(
       lastScrollRatioByChapter[chapter.chapterIndex] = max(prevRatio, currentRatio)
     }
 
-    if (!force && kotlin.math.abs(safeOffset - lastSavedScrollOffset) < 60) return
-    lastSavedScrollOffset = safeOffset
+    if (force) {
+      saveProgressJob?.cancel()
+      saveProgressJob = null
+      pendingScrollOffset = null
+      commitScrollProgress(book, chapter.chapterIndex, safeOffset)
+      return
+    }
 
+    if (kotlin.math.abs(safeOffset - lastSavedScrollOffset) < 60 && pendingScrollOffset == null) return
+    pendingScrollOffset = safeOffset
+
+    val targetBookId = book.id
+    val targetChapterIndex = chapter.chapterIndex
+    saveProgressJob?.cancel()
+    saveProgressJob = viewModelScope.launch {
+      delay(progressDebounceMs)
+      val offsetToSave = pendingScrollOffset ?: return@launch
+      pendingScrollOffset = null
+      saveProgressJob = null
+      val currentBook = _activeBook.value
+      val currentChapter = _activeChapter.value
+      if (currentBook == null || currentBook.id != targetBookId || currentChapter?.chapterIndex != targetChapterIndex) {
+        return@launch
+      }
+      commitScrollProgress(currentBook, targetChapterIndex, offsetToSave)
+    }
+  }
+
+  private fun commitScrollProgress(book: BookEntity, chapterIndex: Int, safeOffset: Int) {
+    lastSavedScrollOffset = safeOffset
     val now = System.currentTimeMillis()
     val updated = book.copy(
-      currentChapterIndex = chapter.chapterIndex,
+      currentChapterIndex = chapterIndex,
       currentScrollOffset = safeOffset,
       lastReadAt = now
     )
     _activeBook.value = updated
-    viewModelScope.launch(Dispatchers.IO) {
-      bookDao.updateProgress(book.id, chapter.chapterIndex, safeOffset, now)
+    viewModelScope.launch(ioDispatcher) {
+      bookDao.updateProgress(book.id, chapterIndex, safeOffset, now)
     }
   }
 
@@ -848,6 +902,9 @@ class ReaderViewModel internal constructor(
     if (index !in summaries.indices) return
     val book = _activeBook.value ?: return
     val safeOffset = targetOffset.coerceAtLeast(0)
+    saveProgressJob?.cancel()
+    saveProgressJob = null
+    pendingScrollOffset = null
 
     if (isComicBookFormat(book.format)) {
       chapterLoadJob?.cancel()
@@ -897,10 +954,13 @@ class ReaderViewModel internal constructor(
         lastReadAt = now
       )
       _activeBook.value = updated
+      viewModelScope.launch(ioDispatcher) {
+        bookDao.updateProgress(bookId, index, safeOffset, now)
+      }
 
       val missingIndices = range.filter { it !in _chapterWindow.value }
-      chapterLoadJob = viewModelScope.launch {
-        if (missingIndices.isNotEmpty()) {
+      if (missingIndices.isNotEmpty()) {
+        chapterLoadJob = viewModelScope.launch {
           val loaded = withContext(ioDispatcher) {
             bookDao.getChaptersInRange(bookId, missingIndices.first(), missingIndices.last())
           }
@@ -909,9 +969,6 @@ class ReaderViewModel internal constructor(
           val merged = _chapterWindow.value.toMutableMap()
           loaded.forEach { merged[it.chapterIndex] = it }
           applyChapterWindow(index, merged)
-        }
-        withContext(ioDispatcher) {
-          bookDao.updateProgress(bookId, index, safeOffset, now)
         }
       }
       return
@@ -1251,10 +1308,23 @@ class ReaderViewModel internal constructor(
     hits
   }
 
-  // --- Cover Customization ---
+  // --- Cover Customization & Lazy Loading ---
 
-  fun openCoverEditor(book: BookEntity) {
-    _editingCoverBook.value = book
+  suspend fun loadBookCoverData(bookId: Long): ByteArray? = withContext(Dispatchers.IO) {
+    bookDao.getBookCoverData(bookId)
+  }
+
+  fun openCoverEditor(book: BookSummary) {
+    openCoverEditor(book.id)
+  }
+
+  fun openCoverEditor(bookId: Long) {
+    viewModelScope.launch {
+      val fullBook = withContext(Dispatchers.IO) { bookDao.getBookById(bookId) }
+      if (fullBook != null) {
+        _editingCoverBook.value = fullBook
+      }
+    }
   }
 
   fun closeCoverEditor() {
@@ -1280,6 +1350,7 @@ class ReaderViewModel internal constructor(
     )
     viewModelScope.launch(Dispatchers.IO) {
       bookDao.updateBook(updated)
+      BookCoverCache.evict(updated.id)
       if (_activeBook.value?.id == updated.id) {
         _activeBook.value = updated
       }
@@ -1539,23 +1610,43 @@ class ReaderViewModel internal constructor(
     }
   }
 
-  fun deleteBook(book: BookEntity) {
+  fun deleteBook(book: BookSummary) {
     viewModelScope.launch(Dispatchers.IO) {
       cleanupBookFiles(book.id)
-      bookDao.deleteBook(book)
+      bookDao.deleteBooksByIds(listOf(book.id))
+      BookCoverCache.evict(book.id)
     }
     _uiMessages.tryEmit(UiMessage("已移出《${book.title}》"))
   }
 
+  fun deleteBook(book: BookEntity) {
+    viewModelScope.launch(Dispatchers.IO) {
+      cleanupBookFiles(book.id)
+      bookDao.deleteBook(book)
+      BookCoverCache.evict(book.id)
+    }
+    _uiMessages.tryEmit(UiMessage("已移出《${book.title}》"))
+  }
+
+  fun toggleFavorite(book: BookSummary) {
+    toggleFavoriteById(book.id, book.title, book.isFavorite)
+  }
+
   fun toggleFavorite(book: BookEntity) {
-    val updated = book.copy(isFavorite = !book.isFavorite)
-    if (_activeBook.value?.id == updated.id) {
-      _activeBook.value = updated
+    toggleFavoriteById(book.id, book.title, book.isFavorite)
+  }
+
+  private fun toggleFavoriteById(bookId: Long, title: String, currentlyFavorite: Boolean) {
+    val nextFavorite = !currentlyFavorite
+    _activeBook.value?.let { active ->
+      if (active.id == bookId) {
+        _activeBook.value = active.copy(isFavorite = nextFavorite)
+      }
     }
     viewModelScope.launch(Dispatchers.IO) {
-      bookDao.updateBook(updated)
+      bookDao.updateBookFavorite(bookId, nextFavorite)
     }
-    _uiMessages.tryEmit(UiMessage(if (updated.isFavorite) "已收藏《${updated.title}》" else "已取消收藏"))
+    _uiMessages.tryEmit(UiMessage(if (nextFavorite) "已收藏《$title》" else "已取消收藏"))
   }
 
   // --- Full-Package Offline Backup & Restore (ZIP via SAF) ---
@@ -1642,6 +1733,7 @@ class ReaderViewModel internal constructor(
               mode = mode
             )
           }
+          BookCoverCache.evictAll()
 
           _readerSettings.value = result.updatedSettings
           _userProfile.value = result.updatedProfile
@@ -1813,6 +1905,9 @@ class ReaderViewModel internal constructor(
 
   override fun onCleared() {
     super.onCleared()
+    saveProgressJob?.cancel()
+    saveProgressJob = null
+    pendingScrollOffset = null
     flushPendingPreferences()
     chaptersJob?.cancel()
     bookmarksJob?.cancel()

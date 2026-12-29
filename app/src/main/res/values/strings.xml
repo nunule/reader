@@ -1,3 +1,28 @@
 <resources>
     <string name="app_name">ReaderLife</string>
+
+    <!-- Reader accessibility actions -->
+    <string name="a11y_reader_prev_page">上一页</string>
+    <string name="a11y_reader_next_page">下一页</string>
+    <string name="a11y_reader_toggle_controls">切换阅读菜单</string>
+    <string name="a11y_reader_pause_autoread">暂停自动阅读</string>
+    <string name="a11y_reader_resume_autoread">继续自动阅读</string>
+    <string name="a11y_reader_highlight_paragraph">高亮当前段落</string>
+    <string name="a11y_reader_autoread_bar">自动阅读控制栏</string>
+
+    <!-- Comic reader accessibility actions & controls -->
+    <string name="a11y_comic_open_controls">打开漫画菜单，第 %1$d 页，共 %2$d 页，%3$s</string>
+    <string name="a11y_comic_zoom_in">放大画面</string>
+    <string name="a11y_comic_zoom_out">缩小画面</string>
+    <string name="a11y_comic_reset_zoom">还原缩放</string>
+    <string name="a11y_comic_pan_left">向左平移画面</string>
+    <string name="a11y_comic_pan_right">向右平移画面</string>
+    <string name="a11y_comic_pan_up">向上平移画面</string>
+    <string name="a11y_comic_pan_down">向下平移画面</string>
+
+    <!-- TOC fast scrollbar accessibility -->
+    <string name="a11y_toc_scrollbar">目录快速滚动条</string>
+    <string name="a11y_toc_scrollbar_set_progress">跳转到目录位置</string>
+    <string name="a11y_toc_prev_section">上一节目录</string>
+    <string name="a11y_toc_next_section">下一节目录</string>
 </resources>

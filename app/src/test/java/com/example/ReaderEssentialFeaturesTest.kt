@@ -1,16 +1,42 @@
 package com.example
 
+import android.app.Application
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
+import android.hardware.biometrics.BiometricManager
+import android.text.InputType
+import android.view.KeyEvent as AndroidKeyEvent
+import android.view.inputmethod.EditorInfo
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performKeyPress
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.awaitCancellation
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.backup.BackupManager
@@ -22,6 +48,7 @@ import com.example.data.DatabaseMigrations
 import com.example.data.HighlightEntity
 import com.example.parser.CbzComicParser
 import com.example.parser.EpubParser
+import com.example.preferences.AppUiStyle
 import com.example.preferences.ChineseConversionMode
 import com.example.preferences.PinSecurityManager
 import com.example.preferences.PreferencesManager
@@ -32,6 +59,7 @@ import com.example.preferences.UserProfile
 import com.example.reader.engine.ChineseScriptConverter
 import com.example.reader.engine.StyledReaderBlock
 import com.example.ui.components.HighlightActionSheetContent
+import com.example.ui.components.PinSetupDialogContent
 import com.example.ui.components.PrivacyLockOverlay
 import com.example.ui.components.ReaderSearchSheetContent
 import com.example.ui.components.ReaderStatusBar
@@ -41,6 +69,7 @@ import com.example.ui.screens.TocBottomSheetContent
 import com.example.ui.screens.buildStyledBlocks
 import com.example.ui.theme.ReaderLifeTheme
 import com.example.viewmodel.BookSearchHit
+import com.example.viewmodel.ReaderViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -55,6 +84,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowBiometricManager
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -499,6 +530,293 @@ class ReaderEssentialFeaturesTest {
       composeTestRule.onNodeWithTag("pin_key_$digit").performClick()
     }
     assertTrue(unlocked)
+  }
+
+  @Test
+  fun `reader life app isolates background screens from semantics tree while locked`() {
+    val salt = PinSecurityManager.generateSaltHex()
+    prefsManager.savePrivacyLockConfig(
+      PrivacyLockConfig(
+        enabled = true,
+        biometricEnabled = false,
+        pinSalt = salt,
+        pinHash = PinSecurityManager.hashPin("2468", salt)
+      )
+    )
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val viewModel = ReaderViewModel(app)
+
+    composeTestRule.setContent {
+      ReaderLifeTheme {
+        ReaderLifeApp(viewModel = viewModel)
+      }
+    }
+
+    // While locked, only PrivacyLockOverlay is composed; background nav/bookshelf nodes must not exist
+    composeTestRule.onNodeWithTag("privacy_lock_overlay").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("nav_tab_bookshelf").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("nav_tab_stats").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("nav_tab_settings").assertDoesNotExist()
+
+    // Unlock with configured PIN -> overlay disappears and background tabs mount
+    listOf("2", "4", "6", "8").forEach { digit ->
+      composeTestRule.onNodeWithTag("pin_key_$digit").performClick()
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("privacy_lock_overlay").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("nav_tab_bookshelf").assertIsDisplayed()
+  }
+
+  @Test
+  fun `privacy lock overlay updates pin dots semantics and exposes assertive live error region`() {
+    composeTestRule.setContent {
+      ReaderLifeTheme {
+        PrivacyLockOverlay(
+          biometricEnabled = false,
+          onVerifyPin = { it == "1234" },
+          onUnlocked = {}
+        )
+      }
+    }
+
+    // Verify polite live region and initial 0-digit content description on privacy_pin_dots
+    val dotsNode = composeTestRule.onNodeWithTag("privacy_pin_dots")
+    dotsNode.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+    dotsNode.assertContentDescriptionContains("已输入 0 位", substring = true)
+
+    composeTestRule.onNodeWithTag("pin_key_1").performClick()
+    dotsNode.assertContentDescriptionContains("已输入 1 位", substring = true)
+
+    composeTestRule.onNodeWithTag("pin_key_2").performClick()
+    dotsNode.assertContentDescriptionContains("已输入 2 位", substring = true)
+
+    composeTestRule.onNodeWithTag("pin_backspace_button").performClick()
+    dotsNode.assertContentDescriptionContains("已输入 1 位", substring = true)
+
+    // Verify assertive live region on privacy_lock_error and repeated identical error handling
+    val errorNode = composeTestRule.onNodeWithTag("privacy_lock_error")
+    errorNode.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Assertive))
+
+    composeTestRule.onNodeWithTag("pin_confirm_button").performClick()
+    composeTestRule.waitForIdle()
+    errorNode.assertTextEquals("请输入 4-6 位数字密码")
+
+    // Consecutive identical error submission still resolves to the error message cleanly
+    composeTestRule.onNodeWithTag("pin_confirm_button").performClick()
+    composeTestRule.waitForIdle()
+    errorNode.assertTextEquals("请输入 4-6 位数字密码")
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `privacy lock overlay supports hardware keyboard digits numpad backspace enter and ignores repeats`() {
+    var unlocked = false
+    composeTestRule.setContent {
+      ReaderLifeTheme {
+        PrivacyLockOverlay(
+          biometricEnabled = false,
+          onVerifyPin = { it == "1234" },
+          onUnlocked = { unlocked = true }
+        )
+      }
+    }
+
+    val overlay = composeTestRule.onNodeWithTag("privacy_lock_overlay")
+    val dots = composeTestRule.onNodeWithTag("privacy_pin_dots")
+
+    // Enter digits via top-row & NumPad keys, delete with Backspace, submit wrong PIN with Enter
+    overlay.performKeyInput {
+      pressKey(Key.Nine)
+      pressKey(Key.NumPad8)
+      pressKey(Key.Seven)
+      pressKey(Key.Backspace)
+    }
+    dots.assertContentDescriptionContains("已输入 2 位", substring = true)
+
+    // Repeated KeyDown (repeatCount > 0) and KeyUp must not append extra digits
+    overlay.performKeyPress(
+      KeyEvent(AndroidKeyEvent(0L, 0L, AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_6, 1))
+    )
+    overlay.performKeyPress(
+      KeyEvent(AndroidKeyEvent(0L, 0L, AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_6, 0))
+    )
+    dots.assertContentDescriptionContains("已输入 2 位", substring = true)
+
+    // Complete wrong 4-digit PIN and press Enter -> shows error
+    overlay.performKeyInput {
+      pressKey(Key.Six)
+      pressKey(Key.Five)
+      pressKey(Key.Enter)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("privacy_lock_error").assertTextEquals("密码不正确，请重试")
+    assertFalse(unlocked)
+
+    // Enter correct 4-digit PIN via hardware keyboard (mix of top-row and NumPad) -> unlocks
+    overlay.performKeyInput {
+      pressKey(Key.One)
+      pressKey(Key.NumPad2)
+      pressKey(Key.Three)
+      pressKey(Key.NumPad4)
+    }
+    composeTestRule.waitForIdle()
+    assertTrue(unlocked)
+  }
+
+  @Test
+  fun `privacy lock keypad coordinates remain stable across 3 to 4 digits when submit button appears`() {
+    val biometricManager = context.getSystemService(BiometricManager::class.java)
+    if (biometricManager != null) {
+      Shadow.extract<ShadowBiometricManager>(biometricManager).setCanAuthenticate(true)
+    }
+
+    composeTestRule.setContent {
+      ReaderLifeTheme {
+        PrivacyLockOverlay(
+          biometricEnabled = true,
+          onVerifyPin = { it == "123456" },
+          onUnlocked = {}
+        )
+      }
+    }
+
+    // Enter 3 digits (pin_submit_button is hidden)
+    listOf("9", "8", "7").forEach { digit ->
+      composeTestRule.onNodeWithTag("pin_key_$digit").performClick()
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pin_submit_button").assertDoesNotExist()
+    val key1BoundsAt3 = composeTestRule.onNodeWithTag("pin_key_1").getBoundsInRoot()
+    val key0BoundsAt3 = composeTestRule.onNodeWithTag("pin_key_0").getBoundsInRoot()
+
+    // Enter 4th non-matching digit (pin_submit_button appears inside reserved 52dp slot)
+    composeTestRule.onNodeWithTag("pin_key_6").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pin_submit_button").assertIsDisplayed()
+    val key1BoundsAt4 = composeTestRule.onNodeWithTag("pin_key_1").getBoundsInRoot()
+    val key0BoundsAt4 = composeTestRule.onNodeWithTag("pin_key_0").getBoundsInRoot()
+
+    assertEquals("pin_key_1 top should not shift at 4 digits", key1BoundsAt3.top.value, key1BoundsAt4.top.value, 0.5f)
+    assertEquals("pin_key_0 top should not shift at 4 digits", key0BoundsAt3.top.value, key0BoundsAt4.top.value, 0.5f)
+  }
+
+  @OptIn(ExperimentalComposeUiApi::class)
+  @Test
+  fun `pin setup dialog configures number password keyboard ime actions error states and assertive live region`() {
+    val capturedInputTypes = mutableListOf<Int>()
+    var savedPin: String? = null
+    composeTestRule.setContent {
+      InterceptPlatformTextInput(
+        interceptor = { request, _ ->
+          val editorInfo = EditorInfo()
+          request.createInputConnection(editorInfo)
+          capturedInputTypes.add(editorInfo.inputType)
+          awaitCancellation()
+        }
+      ) {
+        ReaderLifeTheme {
+          PinSetupDialogContent(
+            title = "修改隐私密码",
+            requireOldPin = true,
+            onVerifyOldPin = { it == "1234" },
+            onDismiss = {},
+            onConfirmNewPin = { savedPin = it }
+          )
+        }
+      }
+    }
+
+    val oldField = composeTestRule.onNodeWithTag("old_pin_input")
+    val newField = composeTestRule.onNodeWithTag("new_pin_input")
+    val confirmField = composeTestRule.onNodeWithTag("confirm_pin_input")
+    val errorContainer = composeTestRule.onNodeWithTag("pin_setup_error")
+
+    // Error container is always mounted with Assertive live region
+    errorContainer.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Assertive))
+
+    // Verify ImeAction on all three fields
+    oldField.assert(SemanticsMatcher.expectValue(SemanticsProperties.ImeAction, ImeAction.Next))
+    newField.assert(SemanticsMatcher.expectValue(SemanticsProperties.ImeAction, ImeAction.Next))
+    confirmField.assert(SemanticsMatcher.expectValue(SemanticsProperties.ImeAction, ImeAction.Done))
+
+    // Verify KeyboardType.NumberPassword via intercepted EditorInfo on each field
+    val expectedType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+    listOf("old_pin_input", "new_pin_input", "confirm_pin_input").forEach { tag ->
+      capturedInputTypes.clear()
+      composeTestRule.onNodeWithTag(tag).performClick()
+      composeTestRule.mainClock.advanceTimeBy(100)
+      assertTrue("Field $tag should create an InputConnection", capturedInputTypes.isNotEmpty())
+      assertEquals(
+        "Field $tag should request NumberPassword inputType",
+        expectedType,
+        capturedInputTypes.last() and expectedType
+      )
+    }
+
+    // Wrong old PIN sets isError on old_pin_input and announces validation error
+    oldField.performTextInput("0000")
+    composeTestRule.mainClock.advanceTimeBy(100)
+    composeTestRule.onNodeWithTag("save_pin_button").performClick()
+    composeTestRule.mainClock.advanceTimeBy(100)
+    oldField.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+    composeTestRule.onNodeWithText("当前密码不正确").assertIsDisplayed()
+
+    // Valid old PIN + mismatched confirm PIN triggers IME Done validation and sets isError on confirm_pin_input
+    oldField.performTextClearance()
+    oldField.performTextInput("1234")
+    newField.performTextInput("5678")
+    confirmField.performTextInput("9999")
+    confirmField.performImeAction()
+    composeTestRule.mainClock.advanceTimeBy(100)
+    confirmField.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+    composeTestRule.onNodeWithText("两次输入的新密码不一致").assertIsDisplayed()
+    assertEquals(null, savedPin)
+
+    // Matching confirm PIN saves successfully via IME Done
+    confirmField.performTextClearance()
+    confirmField.performTextInput("5678")
+    confirmField.performImeAction()
+    composeTestRule.mainClock.advanceTimeBy(100)
+    assertEquals("5678", savedPin)
+  }
+
+  @Test
+  fun `theme outline tokens satisfy non-text contrast requirements across all four themes`() {
+    fun contrastRatio(foreground: Color, background: Color): Double {
+      val l1 = maxOf(foreground.luminance(), background.luminance())
+      val l2 = minOf(foreground.luminance(), background.luminance())
+      return (l1 + 0.05) / (l2 + 0.05)
+    }
+
+    val measured = mutableListOf<Triple<String, Double, Double>>()
+    composeTestRule.setContent {
+      val configs = listOf(
+        Triple("EditorialLight", false, AppUiStyle.APPLE_LIQUID_GLASS),
+        Triple("EditorialDark", true, AppUiStyle.APPLE_LIQUID_GLASS),
+        Triple("PixelLight", false, AppUiStyle.PIXEL_MATERIAL_YOU),
+        Triple("PixelDark", true, AppUiStyle.PIXEL_MATERIAL_YOU)
+      )
+      configs.forEach { (name, dark, style) ->
+        ReaderLifeTheme(darkTheme = dark, uiStyle = style) {
+          val scheme = MaterialTheme.colorScheme
+          measured.add(
+            Triple(
+              name,
+              contrastRatio(scheme.outline, scheme.background),
+              contrastRatio(scheme.outline, scheme.surface)
+            )
+          )
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    assertEquals(4, measured.size)
+    measured.forEach { (name, bgRatio, surfaceRatio) ->
+      val minExpected = if (name.startsWith("Editorial")) 4.2 else 3.0
+      assertTrue("$name outline vs background ($bgRatio) must be >= $minExpected", bgRatio >= minExpected)
+      assertTrue("$name outline vs surface ($surfaceRatio) must be >= $minExpected", surfaceRatio >= minExpected)
+    }
   }
 
   @Test
