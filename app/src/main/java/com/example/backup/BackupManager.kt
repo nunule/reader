@@ -1,6 +1,8 @@
 package com.example.backup
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.room.withTransaction
 import com.example.data.AppDatabase
 import com.example.data.BookEntity
@@ -11,6 +13,7 @@ import com.example.data.ReadingSessionEntity
 import com.example.parser.PdfPageBitmapCache
 import com.example.preferences.AppThemeMode
 import com.example.preferences.AppUiStyle
+import com.example.preferences.CharacterShortcutMode
 import com.example.preferences.ChineseConversionMode
 import com.example.preferences.ComicReadingMode
 import com.example.preferences.CustomFontEntry
@@ -110,6 +113,11 @@ object BackupManager {
   internal const val MAX_LIBRARY_JSON_BYTES = 10 * 1024 * 1024 // 10 MiB
   internal const val MAX_CHAPTERS_JSON_BYTES = 10 * 1024 * 1024 // 10 MiB
   internal const val MAX_COVER_IMAGE_BYTES = 5 * 1024 * 1024 // 5 MiB
+  internal const val MAX_WATERMARK_IMAGE_BYTES = 4 * 1024 * 1024 // 4 MiB
+  internal const val MAX_CUSTOM_FONT_BYTES = 32 * 1024 * 1024 // 32 MiB
+  private const val MAX_RESTORED_IMAGE_PIXELS = 100_000_000L
+  private const val MAX_RESTORED_COVER_DIM_PX = 960
+  private const val MAX_RESTORED_WATERMARK_DIM_PX = 1280
 
   fun buildDefaultBackupFilename(nowMillis: Long = System.currentTimeMillis()): String {
     val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date(nowMillis))
@@ -430,6 +438,7 @@ object BackupManager {
             )
             put("volumeKeyPagingEnabled", settings.volumeKeyPagingEnabled)
             put("tapToTurnPageEnabled", settings.tapToTurnPageEnabled)
+            put("characterShortcutMode", settings.characterShortcutMode.name)
             put("paragraphIndentEnabled", settings.paragraphIndentEnabled)
             put("paragraphIndentChars", settings.paragraphIndentChars)
             put("paragraphSpacingDp", settings.paragraphSpacingDp.toDouble())
@@ -644,10 +653,14 @@ object BackupManager {
       if (wmArchivePath != null) {
         val stagedWm = resolveSafeChild(stageDir, wmArchivePath)
         if (stagedWm != null && stagedWm.exists() && stagedWm.isFile) {
-          val destWm = File(filesDir, "watermark_bg.jpg")
-          stagedWm.copyTo(destWm, overwrite = true)
-          restoredWatermark = true
-          restoredWatermarkPath = "${destWm.absolutePath}?t=${System.currentTimeMillis()}"
+          val wmBytes = readFileBytesBounded(stagedWm, MAX_WATERMARK_IMAGE_BYTES, "水印图片")
+          val sanitizedWm = sanitizeRestoredImageBytes(wmBytes, MAX_RESTORED_WATERMARK_DIM_PX)
+          if (sanitizedWm != null) {
+            val destWm = File(filesDir, "watermark_bg.jpg")
+            FileOutputStream(destWm).use { it.write(sanitizedWm) }
+            restoredWatermark = true
+            restoredWatermarkPath = "${destWm.absolutePath}?t=${System.currentTimeMillis()}"
+          }
         }
       }
 
@@ -727,6 +740,7 @@ object BackupManager {
             ?.let { resolveSafeChild(stageDir, it) }
             ?.takeIf { it.exists() && it.isFile }
             ?.let { readFileBytesBounded(it, MAX_COVER_IMAGE_BYTES, "封面图片") }
+            ?.let { sanitizeRestoredImageBytes(it, MAX_RESTORED_COVER_DIM_PX) }
 
           val newBookId = dao.insertBook(
             BookEntity(
@@ -1109,6 +1123,13 @@ object BackupManager {
     } catch (_: Exception) {
       fallback.tapZonePreset
     }
+    val characterShortcutMode = try {
+      CharacterShortcutMode.valueOf(
+        obj.optString("characterShortcutMode", fallback.characterShortcutMode.name)
+      )
+    } catch (_: Exception) {
+      fallback.characterShortcutMode
+    }
     val groups = mutableListOf<String>()
     obj.optJSONArray("customShelfGroups")?.let { arr ->
       for (i in 0 until arr.length()) {
@@ -1139,6 +1160,7 @@ object BackupManager {
       sliderMaxOverrides = sliderOverrides,
       volumeKeyPagingEnabled = obj.optBoolean("volumeKeyPagingEnabled", fallback.volumeKeyPagingEnabled),
       tapToTurnPageEnabled = obj.optBoolean("tapToTurnPageEnabled", fallback.tapToTurnPageEnabled),
+      characterShortcutMode = characterShortcutMode,
       paragraphIndentEnabled = obj.optBoolean("paragraphIndentEnabled", fallback.paragraphIndentEnabled),
       paragraphIndentChars = obj.optInt("paragraphIndentChars", fallback.paragraphIndentChars).coerceIn(0, 12),
       paragraphSpacingDp = obj.optDouble("paragraphSpacingDp", fallback.paragraphSpacingDp.toDouble()).toFloat().coerceIn(0f, 48f),
@@ -1218,7 +1240,75 @@ object BackupManager {
     safePath == "library.json" -> MAX_LIBRARY_JSON_BYTES.toLong()
     safePath.startsWith("chapters/") && safePath.endsWith(".json") -> MAX_CHAPTERS_JSON_BYTES.toLong()
     safePath.startsWith("assets/covers/") -> MAX_COVER_IMAGE_BYTES.toLong()
+    safePath.startsWith("assets/watermark") -> MAX_WATERMARK_IMAGE_BYTES.toLong()
+    safePath.startsWith("assets/fonts/") -> MAX_CUSTOM_FONT_BYTES.toLong()
     else -> MAX_TOTAL_UNCOMPRESSED_BYTES
+  }
+
+  /**
+   * Validates decoded image bounds for restored covers and watermarks.
+   * Rejects extreme decompression bombs (> [MAX_RESTORED_IMAGE_PIXELS]), downsamples oversized
+   * decodable images to [maxDimPx], and preserves already-bounded images verbatim.
+   */
+  internal fun sanitizeRestoredImageBytes(rawBytes: ByteArray, maxDimPx: Int): ByteArray? {
+    if (rawBytes.isEmpty()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    try {
+      BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+    } catch (_: OutOfMemoryError) {
+      return null
+    } catch (_: Throwable) {
+      return rawBytes
+    }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+      return rawBytes
+    }
+    val totalPixels = bounds.outWidth.toLong() * bounds.outHeight.toLong()
+    if (totalPixels > MAX_RESTORED_IMAGE_PIXELS) {
+      return null
+    }
+    if (bounds.outWidth <= maxDimPx && bounds.outHeight <= maxDimPx) {
+      return rawBytes
+    }
+
+    return try {
+      var sampleSize = 1
+      while (bounds.outWidth / sampleSize > maxDimPx * 2 ||
+        bounds.outHeight / sampleSize > maxDimPx * 2
+      ) {
+        sampleSize *= 2
+      }
+      val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+      val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
+      try {
+        val scale = minOf(
+          1f,
+          maxDimPx.toFloat() / decoded.width.coerceAtLeast(1),
+          maxDimPx.toFloat() / decoded.height.coerceAtLeast(1)
+        )
+        val scaled = if (scale < 1f) {
+          Bitmap.createScaledBitmap(
+            decoded,
+            (decoded.width * scale).toInt().coerceAtLeast(1),
+            (decoded.height * scale).toInt().coerceAtLeast(1),
+            true
+          )
+        } else {
+          decoded
+        }
+        try {
+          val out = ByteArrayOutputStream()
+          scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+          out.toByteArray()
+        } finally {
+          if (scaled !== decoded) scaled.recycle()
+        }
+      } finally {
+        decoded.recycle()
+      }
+    } catch (_: Throwable) {
+      null
+    }
   }
 
   private fun readFileBytesBounded(file: File, maxBytes: Int, label: String): ByteArray {

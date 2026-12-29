@@ -34,7 +34,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import com.example.preferences.PageTurnMode
 import com.example.preferences.ReaderSettings
 import com.example.preferences.ReaderTheme
+import com.example.preferences.rememberResolvedFontFamily
 import com.example.reader.engine.PageElement
 import com.example.reader.engine.PagePaginator
 import com.example.reader.engine.ReaderPage
@@ -105,6 +109,7 @@ internal data class SimulationFrame(
   val foldSheenAlpha: Float
 )
 
+@Immutable
 private data class RenderSlot(
   val page: ReaderPage,
   val pageIndex: Int,
@@ -112,6 +117,15 @@ private data class RenderSlot(
   val chapterIndex: Int,
   val chapterTitle: String
 )
+
+private enum class TransitionPhase {
+  IDLE,
+  FORWARD,
+  BACKWARD,
+  ELASTIC
+}
+
+internal val LocalSlotPageRecompositionObserver = compositionLocalOf<((chapterIndex: Int, pageIndex: Int) -> Unit)?> { null }
 
 private val PLACEHOLDER_PAGES: List<ReaderPage> = listOf(
   ReaderPage(
@@ -124,6 +138,7 @@ private val PLACEHOLDER_PAGES: List<ReaderPage> = listOf(
   )
 )
 
+@Immutable
 private data class PageRenderStyle(
   val totalChapters: Int,
   val titleStyle: TextStyle,
@@ -217,17 +232,27 @@ fun PagedReaderView(
   val injectedCoordinator = LocalPagedPaginationCoordinator.current
   val paginationCoordinator = injectedCoordinator ?: remember { PagedPaginationCoordinator() }
 
+  val resolvedTitleFontFamily = rememberResolvedFontFamily(
+    fontId = settings.selectedFontId,
+    customFonts = settings.customFonts,
+    weight = (settings.fontWeightValue + 200).coerceIn(400, 1000)
+  )
+  val resolvedBodyFontFamily = rememberResolvedFontFamily(
+    fontId = settings.selectedFontId,
+    customFonts = settings.customFonts,
+    weight = settings.fontWeightValue
+  )
+
   val titleStyle = remember(
     settings.fontSizeSp,
     settings.fontWeightValue,
-    settings.selectedFontId,
-    settings.customFonts,
+    resolvedTitleFontFamily,
     settings.theme.textColor
   ) {
     TextStyle(
       fontSize = (settings.fontSizeSp + 6f).sp,
       fontWeight = settings.titleFontWeight,
-      fontFamily = settings.activeTitleFontFamily,
+      fontFamily = resolvedTitleFontFamily,
       color = settings.theme.textColor,
       lineHeight = (settings.fontSizeSp * 1.45f + 6f).sp
     )
@@ -238,8 +263,7 @@ fun PagedReaderView(
     settings.fontWeightValue,
     settings.lineHeightFactor,
     settings.letterSpacingSp,
-    settings.selectedFontId,
-    settings.customFonts,
+    resolvedBodyFontFamily,
     settings.theme.textColor
   ) {
     TextStyle(
@@ -247,7 +271,7 @@ fun PagedReaderView(
       fontWeight = settings.bodyFontWeight,
       lineHeight = settings.lineHeight,
       letterSpacing = settings.letterSpacing,
-      fontFamily = settings.activeBodyFontFamily,
+      fontFamily = resolvedBodyFontFamily,
       color = settings.theme.textColor
     )
   }
@@ -891,6 +915,7 @@ private fun SlidePagerReader(
           }
         },
         keyboardShortcutsEnabled = keyboardShortcutsEnabled,
+        characterShortcutMode = renderStyle.settings.characterShortcutMode,
         focusRequester = focusRequester
       )
       .nestedScroll(edgeScrollConnection)
@@ -1152,8 +1177,48 @@ private fun StackedPageReader(
     }
   }
 
-  val progress = animProgress.value
   val safeCurrent = currentPage.coerceIn(0, pages.lastIndex.coerceAtLeast(0))
+  val activePage = pages.getOrNull(safeCurrent) ?: pages.first()
+  val activeSlot = remember(activePage, safeCurrent, pages.size, chapterIndex, chapterTitle) {
+    RenderSlot(activePage, safeCurrent, pages.size, chapterIndex, chapterTitle)
+  }
+  val nextPage = pages.getOrNull(safeCurrent + 1)
+  val nextSlot = remember(nextPage, safeCurrent, pages.size, chapterIndex, chapterTitle, nextBoundarySlot) {
+    nextPage?.let {
+      RenderSlot(it, safeCurrent + 1, pages.size, chapterIndex, chapterTitle)
+    } ?: nextBoundarySlot
+  }
+  val prevPage = pages.getOrNull(safeCurrent - 1)
+  val prevSlot = remember(prevPage, safeCurrent, pages.size, chapterIndex, chapterTitle, prevBoundarySlot) {
+    prevPage?.let {
+      RenderSlot(it, safeCurrent - 1, pages.size, chapterIndex, chapterTitle)
+    } ?: prevBoundarySlot
+  }
+
+  val hasNextSlot = nextSlot != null
+  val hasPrevSlot = prevSlot != null
+  val transitionPhase by remember(mode, hasNextSlot, hasPrevSlot) {
+    derivedStateOf {
+      val progress = animProgress.value
+      when {
+        mode == PageTurnMode.NONE || abs(progress) < 0.0005f -> TransitionPhase.IDLE
+        progress > 0f && hasNextSlot -> TransitionPhase.FORWARD
+        progress < 0f && hasPrevSlot -> TransitionPhase.BACKWARD
+        else -> TransitionPhase.ELASTIC
+      }
+    }
+  }
+  val forwardProgressProvider = remember(animProgress) {
+    { animProgress.value.coerceIn(0f, 1f) }
+  }
+  val backwardProgressProvider = remember(animProgress) {
+    { abs(animProgress.value).coerceIn(0f, 1f) }
+  }
+  val elasticModifier = remember(animProgress) {
+    Modifier.graphicsLayer {
+      translationX = (-animProgress.value * 90f).coerceIn(-48f, 48f)
+    }
+  }
 
   Box(
     modifier = Modifier
@@ -1177,6 +1242,7 @@ private fun StackedPageReader(
           }
         },
         keyboardShortcutsEnabled = keyboardShortcutsEnabled,
+        characterShortcutMode = renderStyle.settings.characterShortcutMode,
         focusRequester = focusRequester
       )
       .pointerInput(renderStyle.settings.tapToTurnPageEnabled, renderStyle.settings.tapZonePreset, mode, chapterIndex) {
@@ -1322,54 +1388,52 @@ private fun StackedPageReader(
       }
       .testTag("paged_reader_area")
   ) {
-    val activePage = pages.getOrNull(safeCurrent) ?: pages.first()
-    val activeSlot = RenderSlot(activePage, safeCurrent, pages.size, chapterIndex, chapterTitle)
-    val nextSlot = pages.getOrNull(safeCurrent + 1)?.let {
-      RenderSlot(it, safeCurrent + 1, pages.size, chapterIndex, chapterTitle)
-    } ?: nextBoundarySlot
-    val prevSlot = pages.getOrNull(safeCurrent - 1)?.let {
-      RenderSlot(it, safeCurrent - 1, pages.size, chapterIndex, chapterTitle)
-    } ?: prevBoundarySlot
-
-    when {
-      mode == PageTurnMode.NONE || abs(progress) < 0.0005f -> {
+    when (transitionPhase) {
+      TransitionPhase.IDLE -> {
         SlotPageContent(slot = activeSlot, renderStyle = renderStyle)
       }
 
-      progress > 0f && nextSlot != null -> {
+      TransitionPhase.FORWARD -> {
         // Forward turn (including last page -> next chapter first page!)
-        val p = progress.coerceIn(0f, 1f)
-        RenderTransitionLayers(
-          mode = mode,
-          underSlot = nextSlot,
-          topSlot = activeSlot,
-          topProgress = p,
-          isForward = true,
-          density = density.density,
-          renderStyle = renderStyle
-        )
+        val targetNext = nextSlot
+        if (targetNext != null) {
+          RenderTransitionLayers(
+            mode = mode,
+            underSlot = targetNext,
+            topSlot = activeSlot,
+            progressProvider = forwardProgressProvider,
+            isForward = true,
+            density = density.density,
+            renderStyle = renderStyle
+          )
+        } else {
+          SlotPageContent(slot = activeSlot, renderStyle = renderStyle)
+        }
       }
 
-      progress < 0f && prevSlot != null -> {
+      TransitionPhase.BACKWARD -> {
         // Backward turn (including first page -> previous chapter last page!)
-        val p = abs(progress).coerceIn(0f, 1f)
-        RenderTransitionLayers(
-          mode = mode,
-          underSlot = activeSlot,
-          topSlot = prevSlot,
-          topProgress = p,
-          isForward = false,
-          density = density.density,
-          renderStyle = renderStyle
-        )
+        val targetPrev = prevSlot
+        if (targetPrev != null) {
+          RenderTransitionLayers(
+            mode = mode,
+            underSlot = activeSlot,
+            topSlot = targetPrev,
+            progressProvider = backwardProgressProvider,
+            isForward = false,
+            density = density.density,
+            renderStyle = renderStyle
+          )
+        } else {
+          SlotPageContent(slot = activeSlot, renderStyle = renderStyle)
+        }
       }
 
-      else -> {
-        val elasticX = (-progress * 90f).coerceIn(-48f, 48f)
+      TransitionPhase.ELASTIC -> {
         SlotPageContent(
           slot = activeSlot,
           renderStyle = renderStyle,
-          modifier = Modifier.graphicsLayer { translationX = elasticX }
+          modifier = elasticModifier
         )
       }
     }
@@ -1381,33 +1445,32 @@ private fun RenderTransitionLayers(
   mode: PageTurnMode,
   underSlot: RenderSlot,
   topSlot: RenderSlot,
-  topProgress: Float,
+  progressProvider: () -> Float,
   isForward: Boolean,
   density: Float,
   renderStyle: PageRenderStyle
 ) {
-  val p = topProgress.coerceIn(0f, 1f)
   // For COVER & SIMULATION:
   // - Forward: topSlot (current) starts flat (0) and leaves toward left (1); underSlot (next) stays underneath.
   // - Backward: topSlot (prev) starts offscreen/turned (1) and returns flat (0); underSlot (current) stays underneath.
-  val liftProgress = if (isForward) p else (1f - p)
-
   when (mode) {
     PageTurnMode.COVER -> {
-      val underDim = (0.26f * (1f - liftProgress)).coerceIn(0f, 0.26f)
-      SlotPageContent(
-        slot = underSlot,
-        renderStyle = renderStyle,
-        modifier = Modifier.drawWithContent {
+      val underModifier = remember(progressProvider, isForward) {
+        Modifier.drawWithContent {
           drawContent()
+          val p = progressProvider().coerceIn(0f, 1f)
+          val liftProgress = if (isForward) p else (1f - p)
+          val underDim = (0.26f * (1f - liftProgress)).coerceIn(0f, 0.26f)
           drawRect(Color.Black.copy(alpha = underDim))
         }
-      )
-      SlotPageContent(
-        slot = topSlot,
-        renderStyle = renderStyle,
-        modifier = Modifier
-          .graphicsLayer { translationX = -liftProgress * size.width }
+      }
+      val topModifier = remember(progressProvider, isForward) {
+        Modifier
+          .graphicsLayer {
+            val p = progressProvider().coerceIn(0f, 1f)
+            val liftProgress = if (isForward) p else (1f - p)
+            translationX = -liftProgress * size.width
+          }
           .drawWithContent {
             drawContent()
             val shadowW = 24.dp.toPx()
@@ -1421,16 +1484,26 @@ private fun RenderTransitionLayers(
               size = Size(shadowW, size.height)
             )
           }
+      }
+      SlotPageContent(
+        slot = underSlot,
+        renderStyle = renderStyle,
+        modifier = underModifier
+      )
+      SlotPageContent(
+        slot = topSlot,
+        renderStyle = renderStyle,
+        modifier = topModifier
       )
     }
 
     PageTurnMode.SIMULATION -> {
-      val frame = computeSimulationFrame(liftProgress)
-      SlotPageContent(
-        slot = underSlot,
-        renderStyle = renderStyle,
-        modifier = Modifier.drawWithContent {
+      val underModifier = remember(progressProvider, isForward) {
+        Modifier.drawWithContent {
           drawContent()
+          val p = progressProvider().coerceIn(0f, 1f)
+          val liftProgress = if (isForward) p else (1f - p)
+          val frame = computeSimulationFrame(liftProgress)
           drawRect(Color.Black.copy(alpha = frame.shadowDimAlpha))
           val edgeX = size.width * (1f - liftProgress)
           val spread = (size.width * 0.26f).coerceAtLeast(36f)
@@ -1442,12 +1515,13 @@ private fun RenderTransitionLayers(
             )
           )
         }
-      )
-      SlotPageContent(
-        slot = topSlot,
-        renderStyle = renderStyle,
-        modifier = Modifier
+      }
+      val topModifier = remember(progressProvider, isForward, density) {
+        Modifier
           .graphicsLayer {
+            val p = progressProvider().coerceIn(0f, 1f)
+            val liftProgress = if (isForward) p else (1f - p)
+            val frame = computeSimulationFrame(liftProgress)
             cameraDistance = 14f * density
             transformOrigin = TransformOrigin(0f, 0.5f)
             rotationY = frame.rotationYDeg
@@ -1455,7 +1529,9 @@ private fun RenderTransitionLayers(
           }
           .drawWithContent {
             drawContent()
-            val fold = frame.foldSheenAlpha
+            val p = progressProvider().coerceIn(0f, 1f)
+            val liftProgress = if (isForward) p else (1f - p)
+            val fold = computeSimulationFrame(liftProgress).foldSheenAlpha
             drawRect(
               brush = Brush.horizontalGradient(
                 colors = listOf(
@@ -1466,22 +1542,43 @@ private fun RenderTransitionLayers(
               )
             )
           }
+      }
+      SlotPageContent(
+        slot = underSlot,
+        renderStyle = renderStyle,
+        modifier = underModifier
+      )
+      SlotPageContent(
+        slot = topSlot,
+        renderStyle = renderStyle,
+        modifier = topModifier
       )
     }
 
     PageTurnMode.FADE -> {
-      val (incomingAlpha, outgoingAlpha) = computeFadeAlphas(p)
       val incomingSlot = if (isForward) underSlot else topSlot
       val outgoingSlot = if (isForward) topSlot else underSlot
+      val incomingModifier = remember(progressProvider) {
+        Modifier.graphicsLayer {
+          val (incomingAlpha, _) = computeFadeAlphas(progressProvider().coerceIn(0f, 1f))
+          alpha = incomingAlpha
+        }
+      }
+      val outgoingModifier = remember(progressProvider) {
+        Modifier.graphicsLayer {
+          val (_, outgoingAlpha) = computeFadeAlphas(progressProvider().coerceIn(0f, 1f))
+          alpha = outgoingAlpha
+        }
+      }
       SlotPageContent(
         slot = incomingSlot,
         renderStyle = renderStyle,
-        modifier = Modifier.graphicsLayer { alpha = incomingAlpha }
+        modifier = incomingModifier
       )
       SlotPageContent(
         slot = outgoingSlot,
         renderStyle = renderStyle,
-        modifier = Modifier.graphicsLayer { alpha = outgoingAlpha }
+        modifier = outgoingModifier
       )
     }
 
@@ -1497,6 +1594,7 @@ private fun SlotPageContent(
   renderStyle: PageRenderStyle,
   modifier: Modifier = Modifier
 ) {
+  LocalSlotPageRecompositionObserver.current?.invoke(slot.chapterIndex, slot.pageIndex)
   val settings = renderStyle.settings
   Box(
     modifier = modifier

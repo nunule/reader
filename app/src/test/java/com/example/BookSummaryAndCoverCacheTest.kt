@@ -640,4 +640,92 @@ class BookSummaryAndCoverCacheTest {
     assertEquals(sizeAfterFirstLoad, BookCoverCache.size())
     composeTestRule.onNodeWithContentDescription("百年孤独").assertIsDisplayed()
   }
+
+  @Test
+  fun `BookCoverCache downsamples high-res cover safely without evicting cached covers`() {
+    // Pre-populate cache with a normal cover
+    val normalCover = createValidPngBytes(width = 160, height = 240, color = 0xFF336699.toInt())
+    val normalKey = BookCoverCache.buildContentCacheKey(101L, normalCover, 200, 300)
+    assertNotNull(BookCoverCache.decodeCoverBitmap(normalKey, normalCover, 200, 300))
+
+    // Large 2048x2048 PNG cover should be decoded with inJustDecodeBounds downsampling
+    val largeCover = createValidPngBytes(width = 2048, height = 2048, color = 0xFF884422.toInt())
+    val largeKey = BookCoverCache.buildContentCacheKey(102L, largeCover, 200, 300)
+    val decoded = BookCoverCache.decodeCoverBitmap(largeKey, largeCover, 200, 300)
+    assertNotNull("Large cover should decode safely via downsampling", decoded)
+    assertTrue("Decoded cover width should be bounded (got ${decoded!!.width})", decoded.width <= 1024)
+    assertTrue("Decoded cover height should be bounded (got ${decoded.height})", decoded.height <= 1024)
+    assertNotNull("Existing cached cover must not be evicted by downsampled large cover", BookCoverCache.getCached(normalKey))
+  }
+
+  @Test
+  fun `watermark safe decode and backup image sanitization downsample oversized images`() {
+    val largeWatermarkBytes = createValidPngBytes(width = 2048, height = 2048, color = 0xFF4477AA.toInt())
+    val wmFile = java.io.File(context.cacheDir, "test_large_watermark_${System.nanoTime()}.png")
+    try {
+      wmFile.writeBytes(largeWatermarkBytes)
+      val decodedWm = com.example.ui.screens.decodeWatermarkBitmapSafely(
+        filePath = wmFile.absolutePath,
+        maxDimPx = 960
+      )
+      assertNotNull("Large watermark should decode via downsampling", decodedWm)
+      assertTrue("Watermark width must be downsampled (got ${decodedWm!!.width})", decodedWm.width <= 1024)
+      assertTrue("Watermark height must be downsampled (got ${decodedWm.height})", decodedWm.height <= 1024)
+    } finally {
+      wmFile.delete()
+    }
+
+    // BackupManager.sanitizeRestoredImageBytes downsamples oversized images to maxDimPx
+    val sanitized = com.example.backup.BackupManager.sanitizeRestoredImageBytes(
+      rawBytes = largeWatermarkBytes,
+      maxDimPx = 640
+    )
+    assertNotNull("Oversized valid image should be downsampled, not dropped", sanitized)
+    val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(sanitized!!, 0, sanitized.size, opts)
+    assertTrue("Sanitized width must be <= 640 (got ${opts.outWidth})", opts.outWidth in 1..640)
+    assertTrue("Sanitized height must be <= 640 (got ${opts.outHeight})", opts.outHeight in 1..640)
+  }
+
+  @Test
+  fun `font import pre-validates magic header and enforces 32 MB stream cap without leaving files on disk`() {
+    val tempDir = java.io.File(context.cacheDir, "font_sec_test_${System.nanoTime()}").apply { mkdirs() }
+    try {
+      // 1. Invalid magic header is rejected before creating destination file
+      val badDest = java.io.File(tempDir, "bad_font.ttf")
+      val badError = com.example.viewmodel.ReaderViewModel.copyAndValidateFontStream(
+        input = java.io.ByteArrayInputStream("NOT_A_FONT_HEADER_PAYLOAD".toByteArray()),
+        destFile = badDest,
+        maxBytes = 1024L
+      )
+      assertNotNull("Invalid font header must return error", badError)
+      assertFalse("Destination file must not exist after rejected header", badDest.exists())
+
+      // 2. Valid TTF header exceeding byte cap is rejected and cleaned up
+      val oversizedDest = java.io.File(tempDir, "oversized_font.ttf")
+      val oversizedBytes = ByteArray(2048)
+      oversizedBytes[0] = 0x00; oversizedBytes[1] = 0x01; oversizedBytes[2] = 0x00; oversizedBytes[3] = 0x00
+      val oversizedError = com.example.viewmodel.ReaderViewModel.copyAndValidateFontStream(
+        input = java.io.ByteArrayInputStream(oversizedBytes),
+        destFile = oversizedDest,
+        maxBytes = 1024L
+      )
+      assertNotNull("Oversized font stream must return error", oversizedError)
+      assertFalse("Partial file must be deleted on size overflow", oversizedDest.exists())
+
+      // 3. Valid OTF header within byte cap succeeds
+      val validDest = java.io.File(tempDir, "valid_font.otf")
+      val validBytes = byteArrayOf('O'.code.toByte(), 'T'.code.toByte(), 'T'.code.toByte(), 'O'.code.toByte(), 1, 2, 3, 4)
+      val validError = com.example.viewmodel.ReaderViewModel.copyAndValidateFontStream(
+        input = java.io.ByteArrayInputStream(validBytes),
+        destFile = validDest,
+        maxBytes = 1024L
+      )
+      assertNull("Valid OTF stream within cap must succeed (got $validError)", validError)
+      assertTrue("Valid font file should exist on disk", validDest.exists())
+      assertArrayEquals(validBytes, validDest.readBytes())
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
 }

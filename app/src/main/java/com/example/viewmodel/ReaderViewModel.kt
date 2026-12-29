@@ -176,12 +176,60 @@ class ReaderViewModel internal constructor(
     internal const val LOCKOUT_TIER_2_MILLIS = 120_000L
     internal const val LOCKOUT_TIER_3_ATTEMPTS = 10
     internal const val MAX_LOCKOUT_MILLIS = 300_000L
+    internal const val MAX_CUSTOM_FONT_BYTES = 32L * 1024L * 1024L // 32 MiB
 
     internal fun computeLockoutDurationMillis(failedAttempts: Int): Long = when {
       failedAttempts >= LOCKOUT_TIER_3_ATTEMPTS -> MAX_LOCKOUT_MILLIS
       failedAttempts >= LOCKOUT_TIER_2_ATTEMPTS -> LOCKOUT_TIER_2_MILLIS
       failedAttempts >= LOCKOUT_TIER_1_ATTEMPTS -> LOCKOUT_TIER_1_MILLIS
       else -> 0L
+    }
+
+    /**
+     * Validates the 4-byte font magic header from [input] before creating [destFile], then copies
+     * up to [maxBytes] to [destFile]. Cleans up [destFile] on any limit violation or I/O failure.
+     * Returns `null` on success, or an error message on failure.
+     */
+    internal fun copyAndValidateFontStream(
+      input: InputStream,
+      destFile: File,
+      maxBytes: Long = MAX_CUSTOM_FONT_BYTES
+    ): String? {
+      val header = ByteArray(4)
+      var headerRead = 0
+      while (headerRead < 4) {
+        val n = input.read(header, headerRead, 4 - headerRead)
+        if (n <= 0) break
+        headerRead += n
+      }
+      if (headerRead < 4 || !CustomFontLoader.isValidFontHeader(header)) {
+        return "文件不是有效的字体格式"
+      }
+
+      var completed = false
+      try {
+        destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        FileOutputStream(destFile).use { out ->
+          out.write(header, 0, headerRead)
+          var totalBytes = headerRead.toLong()
+          val buffer = ByteArray(16 * 1024)
+          while (true) {
+            val len = input.read(buffer)
+            if (len <= 0) break
+            totalBytes += len
+            if (totalBytes > maxBytes) {
+              return "字体文件体积超过 32 MB 限制"
+            }
+            out.write(buffer, 0, len)
+          }
+        }
+        completed = true
+        return null
+      } finally {
+        if (!completed && destFile.exists()) {
+          destFile.delete()
+        }
+      }
     }
   }
 
@@ -296,8 +344,8 @@ class ReaderViewModel internal constructor(
   private val _editingCoverBook = MutableStateFlow<BookEntity?>(null)
   val editingCoverBook: StateFlow<BookEntity?> = _editingCoverBook.asStateFlow()
 
-  // Preferences
-  private val _readerSettings = MutableStateFlow(prefsManager.loadSettings())
+  // Preferences (skip synchronous File.exists checks on main-thread init; validated asynchronously in init)
+  private val _readerSettings = MutableStateFlow(prefsManager.loadSettings(validateFiles = false))
   val readerSettings: StateFlow<ReaderSettings> = _readerSettings.asStateFlow()
 
   private val _userProfile = MutableStateFlow(prefsManager.loadProfile())
@@ -407,6 +455,39 @@ class ReaderViewModel internal constructor(
     get() = sessionScrolledChars
 
   init {
+    viewModelScope.launch(ioDispatcher) {
+      val initial = _readerSettings.value
+      if (initial.customFonts.isNotEmpty()) {
+        val validFonts = initial.customFonts.filter { File(it.filePath).exists() }
+        val validSelectedId = if (initial.selectedFontId == SYSTEM_FONT_ID || validFonts.any { it.id == initial.selectedFontId }) {
+          initial.selectedFontId
+        } else {
+          SYSTEM_FONT_ID
+        }
+        val effectiveSettings = if (validFonts.size != initial.customFonts.size || validSelectedId != initial.selectedFontId) {
+          val pruned = initial.copy(customFonts = validFonts, selectedFontId = validSelectedId)
+          _readerSettings.value = pruned
+          prefsManager.saveSettings(pruned)
+          pruned
+        } else {
+          initial
+        }
+        if (effectiveSettings.selectedFontId != SYSTEM_FONT_ID) {
+          CustomFontLoader.resolveAsync(
+            fontId = effectiveSettings.selectedFontId,
+            customFonts = effectiveSettings.customFonts,
+            weight = effectiveSettings.fontWeightValue,
+            ioDispatcher = ioDispatcher
+          )
+          CustomFontLoader.resolveAsync(
+            fontId = effectiveSettings.selectedFontId,
+            customFonts = effectiveSettings.customFonts,
+            weight = (effectiveSettings.fontWeightValue + 200).coerceIn(400, 1000),
+            ioDispatcher = ioDispatcher
+          )
+        }
+      }
+    }
     if (seedSampleBooksOnInit) {
       viewModelScope.launch {
         val count = withContext(ioDispatcher) { bookDao.getBookCount() }
@@ -1970,7 +2051,8 @@ class ReaderViewModel internal constructor(
 
   fun importCustomFont(uri: Uri, rawFilename: String) {
     viewModelScope.launch {
-      val msg = withContext(Dispatchers.IO) {
+      val msg = withContext(ioDispatcher) {
+        var destFile: File? = null
         try {
           val lower = rawFilename.lowercase()
           val ext = when {
@@ -1984,31 +2066,27 @@ class ReaderViewModel internal constructor(
             if (!exists()) mkdirs()
           }
           val fontId = "font_${UUID.randomUUID().toString().take(8)}"
-          val destFile = File(fontsDir, "$fontId.$ext")
+          val targetFile = File(fontsDir, "$fontId.$ext")
+          destFile = targetFile
 
           val input = getApplication<Application>().contentResolver.openInputStream(uri)
             ?: return@withContext UiMessage("无法读取所选字体文件", isError = true)
 
-          input.use { stream ->
-            FileOutputStream(destFile).use { out ->
-              stream.copyTo(out)
-            }
+          val copyError = input.use { stream ->
+            copyAndValidateFontStream(stream, targetFile, MAX_CUSTOM_FONT_BYTES)
+          }
+          if (copyError != null) {
+            return@withContext UiMessage(copyError, isError = true)
           }
 
-          val header = ByteArray(4)
-          destFile.inputStream().use { it.read(header) }
-          if (!CustomFontLoader.isValidFontHeader(header)) {
-            destFile.delete()
-            return@withContext UiMessage("文件不是有效的字体格式", isError = true)
-          }
-
-          // Verify Android can actually parse the typeface
-          try {
-            android.graphics.Typeface.createFromFile(destFile)
+          // Verify Android can actually parse the typeface and warm CustomFontLoader cache
+          val parsedTypeface = try {
+            android.graphics.Typeface.createFromFile(targetFile)
           } catch (e: Exception) {
-            destFile.delete()
+            targetFile.delete()
             return@withContext UiMessage("字体文件损坏或不受系统支持", isError = true)
           }
+          CustomFontLoader.putCachedTypeface(targetFile.absolutePath, parsedTypeface)
 
           val displayName = rawFilename
             .substringBeforeLast(".")
@@ -2019,7 +2097,7 @@ class ReaderViewModel internal constructor(
           val entry = CustomFontEntry(
             id = fontId,
             displayName = displayName,
-            filePath = destFile.absolutePath
+            filePath = targetFile.absolutePath
           )
 
           updateReaderSettings { s ->
@@ -2030,6 +2108,7 @@ class ReaderViewModel internal constructor(
           }
           UiMessage("已导入并应用字体「$displayName」")
         } catch (e: Exception) {
+          destFile?.let { if (it.exists()) it.delete() }
           UiMessage("导入字体失败：${e.localizedMessage ?: "未知错误"}", isError = true)
         }
       }

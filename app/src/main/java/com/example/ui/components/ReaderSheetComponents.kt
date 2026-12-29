@@ -16,6 +16,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -361,11 +362,19 @@ fun InteractiveFastScrollbar(
       }
 
       // Touch-friendly 30dp wide hit zone along the right edge with full semantics & keyboard navigation
+      val scrollbarInteractionSource = remember { MutableInteractionSource() }
+      val isScrollbarFocused by scrollbarInteractionSource.collectIsFocusedAsState()
       Box(
         modifier = Modifier
           .weight(1f)
           .width(30.dp)
-          .focusable()
+          .accessibleFocusRing(
+            isFocused = isScrollbarFocused,
+            shape = RoundedCornerShape(8.dp),
+            color = accent,
+            width = 2.dp
+          )
+          .focusable(interactionSource = scrollbarInteractionSource)
           .semantics {
             contentDescription = scrollbarLabel
             stateDescription = chapterStateDesc
@@ -445,16 +454,17 @@ fun InteractiveFastScrollbar(
         )
 
         // Draggable capsule thumb
+        val thumbHighlighted = isDragging || isScrollbarFocused
         Box(
           modifier = Modifier
             .align(Alignment.TopEnd)
             .padding(end = 4.dp)
             .offset { IntOffset(x = 0, y = thumbOffsetY) }
-            .width(if (isDragging) 8.dp else 6.dp)
+            .width(if (thumbHighlighted) 8.dp else 6.dp)
             .height(with(density) { thumbHeightPx.toDp() })
             .clip(CircleShape)
             .background(
-              if (isDragging) accent
+              if (thumbHighlighted) accent
               else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
             )
         )

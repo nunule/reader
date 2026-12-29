@@ -34,20 +34,24 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AppDatabase
 import com.example.data.BookEntity
 import com.example.data.ChapterEntity
+import com.example.preferences.CharacterShortcutMode
 import com.example.preferences.ComicReadingMode
 import com.example.preferences.PageTurnMode
+import com.example.preferences.PreferencesManager
 import com.example.preferences.ReaderSettings
 import com.example.reader.engine.ChapterContentEngine
 import com.example.ui.components.ComicReaderView
 import com.example.ui.components.InteractiveFastScrollbar
 import com.example.ui.components.PagedReaderView
 import com.example.ui.screens.ReaderScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.ReaderLifeTheme
 import com.example.viewmodel.PageTurnEvent
 import com.example.viewmodel.ReaderViewModel
@@ -122,6 +126,7 @@ class ReaderAccessibilityControlsTest {
     val highlightLabel = application.getString(R.string.a11y_reader_highlight_paragraph)
 
     var activeMode by mutableStateOf(PageTurnMode.SLIDE)
+    var activeShortcutMode by mutableStateOf(CharacterShortcutMode.MODIFIER_REQUIRED)
     var settledPage = 0
     var controlsToggled = 0
     var autoReadPauseToggled = 0
@@ -136,7 +141,11 @@ class ReaderAccessibilityControlsTest {
             totalChapters = 2,
             chapterTitle = "第一章 测试无障碍",
             renderedContent = content,
-            settings = ReaderSettings(pageTurnMode = activeMode, fontSizeSp = 22f),
+            settings = ReaderSettings(
+              pageTurnMode = activeMode,
+              fontSizeSp = 22f,
+              characterShortcutMode = activeShortcutMode
+            ),
             customWatermarkBitmap = null,
             initialCharOffset = 0,
             restoreRequest = null,
@@ -158,6 +167,7 @@ class ReaderAccessibilityControlsTest {
 
     for (mode in modes) {
       activeMode = mode
+      activeShortcutMode = CharacterShortcutMode.MODIFIER_REQUIRED
       shortcutsEnabled = true
       settledPage = 0
       controlsToggled = 0
@@ -228,21 +238,41 @@ class ReaderAccessibilityControlsTest {
       composeTestRule.waitForIdle()
       assertTrue("Mode $mode Spacebar should advance page", settledPage >= 1)
 
+      // Default MODIFIER_REQUIRED: bare M/P/H must be ignored (WCAG 2.1.4), Ctrl/Alt+key triggers
       readerNode.performKeyInput { pressKey(Key.M) }
-      assertEquals("Mode $mode M key should toggle controls", 2, controlsToggled)
-
+      assertEquals("Mode $mode bare M key must be ignored in MODIFIER_REQUIRED", 1, controlsToggled)
       readerNode.performKeyInput { pressKey(Key.P) }
-      assertEquals("Mode $mode P key should toggle auto-read pause", 2, autoReadPauseToggled)
-
+      assertEquals("Mode $mode bare P key must be ignored in MODIFIER_REQUIRED", 1, autoReadPauseToggled)
       highlightedText = null
       readerNode.performKeyInput { pressKey(Key.H) }
-      assertNotNull("Mode $mode H key should trigger highlight", highlightedText)
+      assertEquals("Mode $mode bare H key must be ignored in MODIFIER_REQUIRED", null, highlightedText)
+
+      readerNode.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.M) } }
+      assertEquals("Mode $mode Ctrl+M should toggle controls", 2, controlsToggled)
+      readerNode.performKeyInput { withKeyDown(Key.AltLeft) { pressKey(Key.P) } }
+      assertEquals("Mode $mode Alt+P should toggle auto-read pause", 2, autoReadPauseToggled)
+      readerNode.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.H) } }
+      assertNotNull("Mode $mode Ctrl+H should trigger highlight", highlightedText)
+
+      // SINGLE_KEY mode: bare M/P/H trigger when no modal is open
+      activeShortcutMode = CharacterShortcutMode.SINGLE_KEY
+      composeTestRule.waitForIdle()
+      readerNode.performKeyInput { pressKey(Key.M) }
+      assertEquals("Mode $mode bare M should toggle controls in SINGLE_KEY", 3, controlsToggled)
+
+      // OFF mode: both bare and modifier character shortcuts are ignored, while nav keys still work
+      activeShortcutMode = CharacterShortcutMode.OFF
+      composeTestRule.waitForIdle()
+      readerNode.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.M) } }
+      readerNode.performKeyInput { pressKey(Key.M) }
+      assertEquals("Mode $mode M must be ignored in OFF mode", 3, controlsToggled)
 
       // When modal is open (keyboardShortcutsEnabled = false), keys must NOT be hijacked
+      activeShortcutMode = CharacterShortcutMode.SINGLE_KEY
       shortcutsEnabled = false
       composeTestRule.waitForIdle()
       readerNode.performKeyInput { pressKey(Key.M) }
-      assertEquals("Mode $mode M key must be ignored when shortcuts disabled", 2, controlsToggled)
+      assertEquals("Mode $mode M key must be ignored when shortcuts disabled", 3, controlsToggled)
     }
   }
 
@@ -293,8 +323,10 @@ class ReaderAccessibilityControlsTest {
     val scrollNode = composeTestRule.onNodeWithTag("reader_content_area")
     scrollNode.assertIsDisplayed()
 
-    // 1. Toggle HUD with M key and start auto-read
+    // 1. Default MODIFIER_REQUIRED: bare M is ignored, Ctrl+M toggles HUD and starts auto-read
     scrollNode.performKeyInput { pressKey(Key.M) }
+    composeTestRule.waitForIdle()
+    scrollNode.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.M) } }
     composeTestRule.waitForIdle()
     composeTestRule.mainClock.autoAdvance = false
     composeTestRule.onNodeWithTag("reader_autoread_button").assertIsDisplayed().performClick()
@@ -307,9 +339,12 @@ class ReaderAccessibilityControlsTest {
     pauseBtn.assertWidthIsAtLeast(48.dp)
     pauseBtn.assertHeightIsAtLeast(48.dp)
 
-    // 3. Pressing P key toggles auto-read pause immediately
+    // 3. Pressing Ctrl+P toggles auto-read pause immediately (bare P ignored under MODIFIER_REQUIRED)
     composeTestRule.onNodeWithContentDescription("暂停自动阅读").assertIsDisplayed()
     scrollNode.performKeyInput { pressKey(Key.P) }
+    composeTestRule.mainClock.advanceTimeBy(50L)
+    composeTestRule.onNodeWithContentDescription("暂停自动阅读").assertIsDisplayed()
+    scrollNode.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.P) } }
     composeTestRule.mainClock.advanceTimeBy(100L)
     composeTestRule.mainClock.autoAdvance = true
     composeTestRule.waitForIdle()
@@ -335,8 +370,8 @@ class ReaderAccessibilityControlsTest {
     composeTestRule.onNodeWithTag("highlight_save_button").performClick()
     composeTestRule.waitForIdle()
 
-    // 5. Open search sheet via HUD and verify typing m/p/h/space into search field is not hijacked
-    scrollNode.performKeyInput { pressKey(Key.M) }
+    // 5. Open search sheet via HUD (Ctrl+M) and verify typing m/p/h/space into search field is not hijacked
+    scrollNode.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.M) } }
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("reader_search_button").assertIsDisplayed().performClick()
     composeTestRule.waitForIdle()
@@ -458,8 +493,15 @@ class ReaderAccessibilityControlsTest {
     val stateAfterReset = webtoonNode.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
     assertTrue("Reset zoom should restore 1.0x, got $stateAfterReset", stateAfterReset.contains("1.0x"))
 
-    // 3. Keyboard bindings in WEBTOON mode: +, -, 0, arrows
+    // 3. Keyboard bindings in WEBTOON mode: default MODIFIER_REQUIRED ignores bare +, responds to Ctrl++ / Ctrl+0, arrows pan
     webtoonNode.performKeyInput { pressKey(Key.Plus) }
+    composeTestRule.waitForIdle()
+    assertTrue(
+      "Bare + must be ignored in MODIFIER_REQUIRED",
+      webtoonNode.fetchSemanticsNode().config[SemanticsProperties.StateDescription].contains("1.0x")
+    )
+
+    webtoonNode.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Plus) } }
     composeTestRule.waitForIdle()
     assertTrue(webtoonNode.fetchSemanticsNode().config[SemanticsProperties.StateDescription].contains("1.5x"))
 
@@ -468,11 +510,11 @@ class ReaderAccessibilityControlsTest {
     composeTestRule.waitForIdle()
     assertFalse(webtoonNode.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == beforeKeyPan)
 
-    webtoonNode.performKeyInput { pressKey(Key.Zero) }
+    webtoonNode.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Zero) } }
     composeTestRule.waitForIdle()
     assertTrue(webtoonNode.fetchSemanticsNode().config[SemanticsProperties.StateDescription].contains("1.0x"))
 
-    // 4. Switch to PAGED (PAGE_LTR) mode and test +, -, 0, arrow pan, and arrow page turn
+    // 4. Switch to PAGED (PAGE_LTR) mode and test Ctrl++, Ctrl+-, arrow pan, and arrow page turn
     comicMode = ComicReadingMode.PAGE_LTR
     composeTestRule.waitForIdle()
     val pagerNode = composeTestRule.onNodeWithTag("comic_pager_view")
@@ -484,8 +526,8 @@ class ReaderAccessibilityControlsTest {
     composeTestRule.waitForIdle()
     assertEquals(1, lastReportedChapter)
 
-    // + zooms in, ArrowLeft pans instead of turning page, - zooms out back to 1.0x
-    pagerNode.performKeyInput { pressKey(Key.Plus) }
+    // Ctrl++ zooms in, ArrowLeft pans instead of turning page, Ctrl+- zooms out back to 1.0x
+    pagerNode.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Plus) } }
     composeTestRule.waitForIdle()
     val pagedZoomed = pagerNode.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
     assertTrue("Expected 1.5x in paged mode, got $pagedZoomed", pagedZoomed.contains("1.5x"))
@@ -495,7 +537,7 @@ class ReaderAccessibilityControlsTest {
     assertEquals("ArrowLeft while zoomed must pan, not turn page", 1, lastReportedChapter)
     assertFalse(pagerNode.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == pagedZoomed)
 
-    pagerNode.performKeyInput { pressKey(Key.Minus) }
+    pagerNode.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Minus) } }
     composeTestRule.waitForIdle()
     assertTrue(pagerNode.fetchSemanticsNode().config[SemanticsProperties.StateDescription].contains("1.0x"))
   }
@@ -583,5 +625,35 @@ class ReaderAccessibilityControlsTest {
     prevBtn.performClick()
     composeTestRule.waitForIdle()
     assertTrue("Previous Section button should move backward from $afterNextSection", listState.firstVisibleItemIndex < afterNextSection)
+  }
+
+  @Test
+  fun `character shortcut mode preference persists and SettingsScreen exposes selector`() {
+    val prefs = PreferencesManager(application)
+    prefs.saveSettings(ReaderSettings(characterShortcutMode = CharacterShortcutMode.MODIFIER_REQUIRED))
+    assertEquals(CharacterShortcutMode.MODIFIER_REQUIRED, prefs.loadSettings().characterShortcutMode)
+
+    val viewModel = ReaderViewModel(application)
+    composeTestRule.setContent {
+      ReaderLifeTheme {
+        SettingsScreen(viewModel = viewModel)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Updating mode via ViewModel persists to SharedPreferences
+    viewModel.updateReaderSettings { it.copy(characterShortcutMode = CharacterShortcutMode.OFF) }
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      prefs.loadSettings().characterShortcutMode == CharacterShortcutMode.OFF
+    }
+    assertEquals(CharacterShortcutMode.OFF, prefs.loadSettings().characterShortcutMode)
+
+    viewModel.updateReaderSettings { it.copy(characterShortcutMode = CharacterShortcutMode.SINGLE_KEY) }
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      prefs.loadSettings().characterShortcutMode == CharacterShortcutMode.SINGLE_KEY
+    }
+    assertEquals(CharacterShortcutMode.SINGLE_KEY, prefs.loadSettings().characterShortcutMode)
   }
 }

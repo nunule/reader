@@ -311,11 +311,7 @@ fun ComicReaderView(
       }
     }
 
-    fun handleComicZoomPanKey(
-      event: KeyEvent,
-      onUnzoomedUp: (() -> Unit)? = null,
-      onUnzoomedDown: (() -> Unit)? = null
-    ): Boolean {
+    fun handleComicZoomCharacterKey(event: KeyEvent): Boolean {
       return when (event.key) {
         Key.Plus, Key.Equals, Key.NumPadAdd -> {
           zoomIn()
@@ -329,6 +325,16 @@ fun ComicReaderView(
           resetZoom()
           true
         }
+        else -> false
+      }
+    }
+
+    fun handleComicPanNavKey(
+      event: KeyEvent,
+      onUnzoomedUp: (() -> Unit)? = null,
+      onUnzoomedDown: (() -> Unit)? = null
+    ): Boolean {
+      return when (event.key) {
         Key.DirectionLeft -> if (zoomScale > 1.05f) {
           panBy(dxFraction = 0.2f, dyFraction = 0f)
           true
@@ -523,8 +529,10 @@ fun ComicReaderView(
               onScrollDown = { scrollWebtoonByPage(1) },
               onToggleControls = { showControls = !showControls },
               keyboardShortcutsEnabled = keyboardShortcutsEnabled,
+              characterShortcutMode = settings.characterShortcutMode,
+              onCharacterKeyEvent = { event -> handleComicZoomCharacterKey(event) },
               extraKeyHandler = { event ->
-                handleComicZoomPanKey(
+                handleComicPanNavKey(
                   event = event,
                   onUnzoomedUp = { scrollWebtoonByPage(-1) },
                   onUnzoomedDown = { scrollWebtoonByPage(1) }
@@ -657,8 +665,10 @@ fun ComicReaderView(
             onScrollDown = { turnComicPage(1) },
             onToggleControls = { showControls = !showControls },
             keyboardShortcutsEnabled = keyboardShortcutsEnabled,
+            characterShortcutMode = settings.characterShortcutMode,
+            onCharacterKeyEvent = { event -> handleComicZoomCharacterKey(event) },
             extraKeyHandler = { event ->
-              handleComicZoomPanKey(event = event)
+              handleComicPanNavKey(event = event)
             },
             extraCustomActions = comicZoomCustomActions,
             accessibilityStateDescription = zoomStateDescription,

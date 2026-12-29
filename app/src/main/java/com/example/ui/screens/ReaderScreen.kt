@@ -189,12 +189,13 @@ import com.example.data.ChapterSummary
 import com.example.data.HighlightEntity
 import com.example.preferences.ChineseConversionMode
 import com.example.preferences.CustomFontEntry
-import com.example.preferences.CustomFontLoader
 import com.example.preferences.PageTurnMode
 import com.example.preferences.ReaderSettings
 import com.example.preferences.ReaderTheme
 import com.example.preferences.SYSTEM_FONT_ID
 import com.example.preferences.TapZonePreset
+import com.example.preferences.rememberResolvedFontEntry
+import com.example.preferences.rememberResolvedFontFamily
 import com.example.reader.engine.ChapterContentEngine
 import com.example.reader.engine.ChineseScriptConverter
 import com.example.reader.engine.DialogueEngine
@@ -583,18 +584,14 @@ fun ReaderScreen(
     }
   }
 
-  // Load custom watermark bitmap asynchronously when path changes
+  // Load custom watermark bitmap asynchronously with dimension downsampling & OOM protection
   var customWatermarkBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
   LaunchedEffect(settings.customWatermarkPath) {
     val rawPath = settings.customWatermarkPath?.substringBefore("?")
     customWatermarkBitmap = if (!rawPath.isNullOrBlank()) {
       withContext(Dispatchers.IO) {
-        try {
-          val file = File(rawPath)
-          if (file.exists()) BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() else null
-        } catch (_: Exception) {
-          null
-        }
+        val file = File(rawPath)
+        if (file.exists()) decodeWatermarkBitmapSafely(file.absolutePath) else null
       }
     } else {
       null
@@ -609,13 +606,14 @@ fun ReaderScreen(
   val displayChapterTitle = remember(chapter?.title, readerRenderSettings.chineseConversionMode) {
     ChineseScriptConverter.convert(chapter?.title ?: "正在加载章节...", readerRenderSettings.chineseConversionMode)
   }
+  val tocLookupIndex = remember(chapters) { TocLookupIndex.build(chapters) }
 
   // Build styled content blocks (Chinese conversion + paragraph split + indentation + EPUB inline images + TOC links + dialogue + user highlights)
   val styledBlocks = remember(
     chapter?.content,
     chapter?.title,
     chapter?.chapterIndex,
-    chapters,
+    tocLookupIndex,
     chapterHighlights,
     isComicBook,
     readerRenderSettings.effectiveIndentChars,
@@ -635,7 +633,8 @@ fun ReaderScreen(
         currentChapterTitle = chapter?.title ?: "",
         currentChapterIndex = chapter?.chapterIndex ?: -1,
         allChapters = chapters,
-        chapterHighlights = chapterHighlights
+        chapterHighlights = chapterHighlights,
+        tocLookupIndex = tocLookupIndex
       )
     }
   }
@@ -922,12 +921,22 @@ fun ReaderScreen(
           }
         }
 
+        val resolvedBodyFontFamily = rememberResolvedFontFamily(
+          fontId = readerRenderSettings.selectedFontId,
+          customFonts = readerRenderSettings.customFonts,
+          weight = readerRenderSettings.fontWeightValue
+        )
+        val resolvedTitleFontFamily = rememberResolvedFontFamily(
+          fontId = readerRenderSettings.selectedFontId,
+          customFonts = readerRenderSettings.customFonts,
+          weight = (readerRenderSettings.fontWeightValue + 200).coerceIn(400, 1000)
+        )
         val bodyStyleScroll = remember(
           readerRenderSettings.fontSize,
           readerRenderSettings.bodyFontWeight,
           readerRenderSettings.lineHeight,
           readerRenderSettings.letterSpacing,
-          readerRenderSettings.activeBodyFontFamily,
+          resolvedBodyFontFamily,
           readerRenderSettings.theme.textColor
         ) {
           TextStyle(
@@ -935,20 +944,20 @@ fun ReaderScreen(
             fontWeight = readerRenderSettings.bodyFontWeight,
             lineHeight = readerRenderSettings.lineHeight,
             letterSpacing = readerRenderSettings.letterSpacing,
-            fontFamily = readerRenderSettings.activeBodyFontFamily,
+            fontFamily = resolvedBodyFontFamily,
             color = readerRenderSettings.theme.textColor
           )
         }
         val titleStyleScroll = remember(
           readerRenderSettings.fontSizeSp,
           readerRenderSettings.titleFontWeight,
-          readerRenderSettings.activeTitleFontFamily,
+          resolvedTitleFontFamily,
           readerRenderSettings.theme.textColor
         ) {
           TextStyle(
             fontSize = (readerRenderSettings.fontSizeSp + 6f).sp,
             fontWeight = readerRenderSettings.titleFontWeight,
-            fontFamily = readerRenderSettings.activeTitleFontFamily,
+            fontFamily = resolvedTitleFontFamily,
             color = readerRenderSettings.theme.textColor
           )
         }
@@ -981,6 +990,7 @@ fun ReaderScreen(
               isAutoReadPaused = isAutoReadPaused,
               onHighlightParagraph = highlightFirstParagraph,
               keyboardShortcutsEnabled = !hasModalOpen,
+              characterShortcutMode = settings.characterShortcutMode,
               focusRequester = scrollFocusRequester
             )
             .pointerInput(settings.tapToTurnPageEnabled, settings.tapZonePreset, isAutoReading) {
@@ -1148,7 +1158,7 @@ fun ReaderScreen(
           prevChapter?.content,
           prevChapter?.title,
           prevChapter?.chapterIndex,
-          chapters,
+          tocLookupIndex,
           prevChapterHighlights,
           readerRenderSettings.effectiveIndentChars,
           readerRenderSettings.dialogueHighlightEnabled,
@@ -1159,7 +1169,15 @@ fun ReaderScreen(
           readerRenderSettings.theme.isDark
         ) {
           prevChapter?.let {
-            buildStyledBlocks(it.content, readerRenderSettings, it.title, it.chapterIndex, chapters, prevChapterHighlights)
+            buildStyledBlocks(
+              rawContent = it.content,
+              settings = readerRenderSettings,
+              currentChapterTitle = it.title,
+              currentChapterIndex = it.chapterIndex,
+              allChapters = chapters,
+              chapterHighlights = prevChapterHighlights,
+              tocLookupIndex = tocLookupIndex
+            )
           }
         }
 
@@ -1167,7 +1185,7 @@ fun ReaderScreen(
           nextChapter?.content,
           nextChapter?.title,
           nextChapter?.chapterIndex,
-          chapters,
+          tocLookupIndex,
           nextChapterHighlights,
           readerRenderSettings.effectiveIndentChars,
           readerRenderSettings.dialogueHighlightEnabled,
@@ -1178,7 +1196,15 @@ fun ReaderScreen(
           readerRenderSettings.theme.isDark
         ) {
           nextChapter?.let {
-            buildStyledBlocks(it.content, readerRenderSettings, it.title, it.chapterIndex, chapters, nextChapterHighlights)
+            buildStyledBlocks(
+              rawContent = it.content,
+              settings = readerRenderSettings,
+              currentChapterTitle = it.title,
+              currentChapterIndex = it.chapterIndex,
+              allChapters = chapters,
+              chapterHighlights = nextChapterHighlights,
+              tocLookupIndex = tocLookupIndex
+            )
           }
         }
 
@@ -2009,6 +2035,11 @@ fun ReaderSettingsSheetContent(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(bottom = 6.dp)
               )
+              val previewBodyFontFamily = rememberResolvedFontFamily(
+                fontId = settings.selectedFontId,
+                customFonts = settings.customFonts,
+                weight = settings.fontWeightValue
+              )
               WavyDialogueText(
                 text = previewAnnotated,
                 style = TextStyle(
@@ -2016,7 +2047,7 @@ fun ReaderSettingsSheetContent(
                   fontWeight = settings.bodyFontWeight,
                   lineHeight = (previewFontSize * previewLineFactor).sp,
                   letterSpacing = previewLetterSpacing.sp,
-                  fontFamily = settings.activeBodyFontFamily,
+                  fontFamily = previewBodyFontFamily,
                   color = settings.theme.textColor
                 ),
                 isDarkTheme = settings.theme.isDark,
@@ -2067,9 +2098,7 @@ fun ReaderSettingsSheetContent(
             }
 
             items(settings.customFonts, key = { it.id }) { fontEntry ->
-              val entryFamily = remember(fontEntry.filePath) {
-                CustomFontLoader.resolveEntry(fontEntry)
-              }
+              val entryFamily = rememberResolvedFontEntry(fontEntry)
               val selected = settings.selectedFontId == fontEntry.id
               Row(verticalAlignment = Alignment.CenterVertically) {
                 InputChip(
@@ -2459,12 +2488,17 @@ fun ReaderSettingsSheetContent(
                   letterSpacing = 0.2.sp,
                   color = settings.theme.mutedTextColor
                 )
+                val paperPreviewFontFamily = rememberResolvedFontFamily(
+                  fontId = settings.selectedFontId,
+                  customFonts = settings.customFonts,
+                  weight = settings.fontWeightValue
+                )
                 WavyDialogueText(
                   text = androidx.compose.ui.text.AnnotatedString("静夜清光映素纸，一卷好书伴灯眠。"),
                   style = TextStyle(
                     fontSize = 16.sp,
                     fontWeight = settings.bodyFontWeight,
-                    fontFamily = settings.activeBodyFontFamily,
+                    fontFamily = paperPreviewFontFamily,
                     color = settings.theme.textColor
                   ),
                   isDarkTheme = settings.theme.isDark
@@ -3140,10 +3174,49 @@ fun ReaderSettingsSheetContent(
   }
 }
 
+private const val MAX_WATERMARK_SOURCE_PIXELS = 100_000_000L
+
+internal fun decodeWatermarkBitmapSafely(
+  filePath: String,
+  maxDimPx: Int = 1280
+): ImageBitmap? {
+  return try {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(filePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val totalPixels = bounds.outWidth.toLong() * bounds.outHeight.toLong()
+    if (totalPixels > MAX_WATERMARK_SOURCE_PIXELS) return null
+
+    val safeMaxDim = maxDimPx.coerceAtLeast(64)
+    var sampleSize = 1
+    while (bounds.outWidth / sampleSize > safeMaxDim ||
+      bounds.outHeight / sampleSize > safeMaxDim
+    ) {
+      sampleSize *= 2
+    }
+
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    try {
+      BitmapFactory.decodeFile(filePath, decodeOpts)?.asImageBitmap()
+    } catch (_: OutOfMemoryError) {
+      val retryOpts = BitmapFactory.Options().apply {
+        inSampleSize = (sampleSize * 2).coerceAtLeast(2)
+      }
+      BitmapFactory.decodeFile(filePath, retryOpts)?.asImageBitmap()
+    }
+  } catch (_: Throwable) {
+    null
+  }
+}
+
+private val TOC_LEADING_PUNCT_REGEX = Regex("^[\\s　·•\\-—_]+")
+private val TOC_STRIP_PUNCT_REGEX = Regex("[\\s　·\\-—_:：、.．【】\\[\\]《》()（）…]+")
+private val TOC_TRAILING_PAGE_NUM_REGEX = Regex("[.\\s·…\\-—]+\\d{1,5}$")
+
 private fun normalizeTocMatchKey(raw: String): String {
   return raw
-    .replace(Regex("^[\\s　·•\\-—_]+"), "")
-    .replace(Regex("[\\s　·\\-—_:：、.．【】\\[\\]《》()（）…]+"), "")
+    .replace(TOC_LEADING_PUNCT_REGEX, "")
+    .replace(TOC_STRIP_PUNCT_REGEX, "")
     .lowercase()
 }
 
@@ -3155,6 +3228,63 @@ private fun isTocLikeChapterTitle(title: String): Boolean {
 }
 
 /**
+ * Memoized lookup index from normalized chapter titles/suffixes to up to two chapter indices,
+ * preserving exact `putIfAbsent` tie-breaking while excluding `currentChapterIndex`.
+ */
+internal class TocLookupIndex private constructor(
+  private val titleLookup: Map<String, Pair<Int, Int?>>,
+  private val suffixLookup: Map<String, Pair<Int, Int?>>
+) {
+  val isEmpty: Boolean
+    get() = titleLookup.isEmpty()
+
+  fun lookup(key: String, excludeChapterIndex: Int): Int? {
+    val fromTitle = resolveExcluding(titleLookup[key], excludeChapterIndex)
+    if (fromTitle != null) return fromTitle
+    return resolveExcluding(suffixLookup[key], excludeChapterIndex)
+  }
+
+  private fun resolveExcluding(pair: Pair<Int, Int?>?, excludeChapterIndex: Int): Int? {
+    if (pair == null) return null
+    if (pair.first != excludeChapterIndex) return pair.first
+    val second = pair.second
+    return if (second != null && second != excludeChapterIndex) second else null
+  }
+
+  companion object {
+    val EMPTY = TocLookupIndex(emptyMap(), emptyMap())
+
+    private fun record(map: HashMap<String, Pair<Int, Int?>>, key: String, chapterIndex: Int) {
+      val existing = map[key]
+      if (existing == null) {
+        map[key] = chapterIndex to null
+      } else if (existing.second == null && existing.first != chapterIndex) {
+        map[key] = existing.first to chapterIndex
+      }
+    }
+
+    fun build(allChapters: List<ChapterSummary>): TocLookupIndex {
+      if (allChapters.size < 2) return EMPTY
+      val titleMap = HashMap<String, Pair<Int, Int?>>(allChapters.size)
+      val suffixMap = HashMap<String, Pair<Int, Int?>>()
+      for (ch in allChapters) {
+        val fullKey = normalizeTocMatchKey(ch.title)
+        if (fullKey.length >= 2) {
+          record(titleMap, fullKey, ch.chapterIndex)
+        }
+        if (ch.title.contains("·")) {
+          val sub = normalizeTocMatchKey(ch.title.substringAfterLast("·"))
+          if (sub.length >= 2) {
+            record(suffixMap, sub, ch.chapterIndex)
+          }
+        }
+      }
+      return if (titleMap.isEmpty()) EMPTY else TocLookupIndex(titleMap, suffixMap)
+    }
+  }
+}
+
+/**
  * Promotes plain-text chapter title lines inside an in-book TOC page into clickable `[[LINK:idx|line]]`
  * entries at render time, so even previously imported EPUB/TXT books without `<a>` markers become
  * directly jumpable when flipping to their in-book TOC page.
@@ -3163,48 +3293,50 @@ internal fun enrichPlainTextTocLinks(
   rawContent: String,
   currentChapterTitle: String,
   currentChapterIndex: Int,
-  allChapters: List<ChapterSummary>
+  allChapters: List<ChapterSummary>,
+  tocLookupIndex: TocLookupIndex? = null
 ): String {
-  if (rawContent.isBlank() || allChapters.size < 2) return rawContent
+  if (rawContent.isBlank() || (tocLookupIndex == null && allChapters.size < 2)) return rawContent
   if (ChapterContentEngine.hasLinkBlocks(rawContent)) return rawContent
 
-  val titleLookup = linkedMapOf<String, Int>()
-  val suffixLookup = linkedMapOf<String, Int>()
-  for (ch in allChapters) {
-    if (ch.chapterIndex == currentChapterIndex) continue
-    val fullKey = normalizeTocMatchKey(ch.title)
-    if (fullKey.length >= 2) {
-      titleLookup.putIfAbsent(fullKey, ch.chapterIndex)
-    }
-    if (ch.title.contains("·")) {
-      val sub = normalizeTocMatchKey(ch.title.substringAfterLast("·"))
-      if (sub.length >= 2) {
-        suffixLookup.putIfAbsent(sub, ch.chapterIndex)
-      }
-    }
-  }
-  if (titleLookup.isEmpty()) return rawContent
-
+  val isExplicitTocPage = isTocLikeChapterTitle(currentChapterTitle)
   val lines = rawContent.replace("\r\n", "\n").replace("\r", "\n").split('\n')
-  val matchedByLine = HashMap<Int, Int>()
+  val candidateIndices = ArrayList<Int>()
   var nonEmptyLines = 0
   for (i in lines.indices) {
     val trimmed = lines[i].trim()
     if (trimmed.isEmpty()) continue
     nonEmptyLines++
     if (trimmed.startsWith("[[IMG:") || trimmed.startsWith("[[PDF:") || trimmed.startsWith("[[LINK:")) continue
-    if (trimmed.length > 68) continue
+    if (trimmed.length <= 68) {
+      candidateIndices.add(i)
+    }
+  }
+
+  if (candidateIndices.isEmpty()) return rawContent
+  if (!isExplicitTocPage) {
+    val maxPossibleRatio = candidateIndices.size.toFloat() / nonEmptyLines.coerceAtLeast(1).toFloat()
+    if (candidateIndices.size < 3 || maxPossibleRatio < 0.35f) {
+      return rawContent
+    }
+  }
+
+  val index = tocLookupIndex ?: TocLookupIndex.build(allChapters)
+  if (index.isEmpty) return rawContent
+
+  val matchedByLine = HashMap<Int, Int>()
+  for (i in candidateIndices) {
+    val trimmed = lines[i].trim()
     // Strip trailing page numbers like "第一章 序幕 ...... 12"
-    val stripped = trimmed.replace(Regex("[.\\s·…\\-—]+\\d{1,5}$"), "").trim()
+    val stripped = trimmed.replace(TOC_TRAILING_PAGE_NUM_REGEX, "").trim()
     val key = normalizeTocMatchKey(stripped.ifEmpty { trimmed })
     if (key.length < 2) continue
-    val targetIdx = titleLookup[key] ?: suffixLookup[key]
+    val targetIdx = index.lookup(key, excludeChapterIndex = currentChapterIndex)
     if (targetIdx != null) {
       matchedByLine[i] = targetIdx
     }
   }
 
-  val isExplicitTocPage = isTocLikeChapterTitle(currentChapterTitle)
   val matchRatio = matchedByLine.size.toFloat() / nonEmptyLines.coerceAtLeast(1).toFloat()
   val shouldPromote = (isExplicitTocPage && matchedByLine.isNotEmpty()) ||
     (matchedByLine.size >= 3 && matchRatio >= 0.35f)
@@ -3221,25 +3353,28 @@ internal fun enrichPlainTextTocLinks(
   }.joinToString("\n")
 }
 
+private data class PreparedHighlight(
+  val originalIndex: Int,
+  val needle: String,
+  val color: Color,
+  val startOffset: Int,
+  val endOffset: Int,
+  val hasValidRange: Boolean
+)
+
 private fun applyHighlightSpans(
   base: AnnotatedString,
   paragraphStartOffset: Int,
   paragraphEndOffset: Int,
-  chapterHighlights: List<HighlightEntity>,
-  conversionMode: ChineseConversionMode,
-  isDarkTheme: Boolean
+  preparedHighlights: List<PreparedHighlight>,
+  matchedFlags: BooleanArray? = null
 ): AnnotatedString {
-  if (chapterHighlights.isEmpty() || base.text.isEmpty()) return base
-  val bgAlpha = if (isDarkTheme) 0.34f else 0.52f
+  if (preparedHighlights.isEmpty() || base.text.isEmpty()) return base
   val matches = mutableListOf<Triple<Int, Int, Color>>()
   val text = base.text
-  for (hl in chapterHighlights) {
-    val needle = ChineseScriptConverter.convert(hl.selectedText, conversionMode).trim()
-    if (needle.isEmpty()) continue
-    val color = ReaderSettings.parseColorSafe(hl.colorHex, Color(0xFFFDE68A)).copy(alpha = bgAlpha)
-
-    // First try offset proximity match, then fall back to substring lookup within this paragraph
-    val overlapsRange = hl.endOffset > paragraphStartOffset && hl.startOffset < paragraphEndOffset
+  for (hl in preparedHighlights) {
+    val needle = hl.needle
+    val overlapsRange = hl.hasValidRange && hl.endOffset > paragraphStartOffset && hl.startOffset < paragraphEndOffset
     val idx = if (overlapsRange) {
       val hintStart = (hl.startOffset - paragraphStartOffset - 16).coerceIn(0, text.length)
       val foundNear = text.indexOf(needle, startIndex = hintStart)
@@ -3250,7 +3385,8 @@ private fun applyHighlightSpans(
     if (idx >= 0) {
       val end = (idx + needle.length).coerceAtMost(text.length)
       if (end > idx) {
-        matches.add(Triple(idx, end, color))
+        matches.add(Triple(idx, end, hl.color))
+        matchedFlags?.set(hl.originalIndex, true)
       }
     }
   }
@@ -3270,15 +3406,44 @@ internal fun buildStyledBlocks(
   currentChapterTitle: String = "",
   currentChapterIndex: Int = -1,
   allChapters: List<ChapterSummary> = emptyList(),
-  chapterHighlights: List<HighlightEntity> = emptyList()
+  chapterHighlights: List<HighlightEntity> = emptyList(),
+  tocLookupIndex: TocLookupIndex? = null
 ): List<StyledReaderBlock> {
   val enrichedContent = enrichPlainTextTocLinks(
     rawContent = rawContent,
     currentChapterTitle = currentChapterTitle,
     currentChapterIndex = currentChapterIndex,
-    allChapters = allChapters
+    allChapters = allChapters,
+    tocLookupIndex = tocLookupIndex
   )
   val mode = settings.chineseConversionMode
+  val bgAlpha = if (settings.theme.isDark) 0.34f else 0.52f
+  val preparedHighlights = ArrayList<PreparedHighlight>(chapterHighlights.size)
+  for (idx in chapterHighlights.indices) {
+    val hl = chapterHighlights[idx]
+    val needle = ChineseScriptConverter.convert(hl.selectedText, mode).trim()
+    if (needle.isEmpty()) continue
+    val color = ReaderSettings.parseColorSafe(hl.colorHex, Color(0xFFFDE68A)).copy(alpha = bgAlpha)
+    preparedHighlights.add(
+      PreparedHighlight(
+        originalIndex = preparedHighlights.size,
+        needle = needle,
+        color = color,
+        startOffset = hl.startOffset,
+        endOffset = hl.endOffset,
+        hasValidRange = hl.endOffset > hl.startOffset
+      )
+    )
+  }
+
+  val matchedFlags = BooleanArray(preparedHighlights.size)
+  val rangedHighlights = preparedHighlights
+    .filter { it.hasValidRange }
+    .sortedBy { it.startOffset }
+  var nextRangeIdx = 0
+  val activeRanged = ArrayList<PreparedHighlight>()
+  val paragraphCandidates = ArrayList<PreparedHighlight>()
+
   val result = mutableListOf<StyledReaderBlock>()
 
   ChapterContentEngine.parseBlocks(enrichedContent, settings.effectiveIndentChars).forEach { block ->
@@ -3299,14 +3464,35 @@ internal fun buildStyledBlocks(
             )
             val paraStart = runningOffset
             val paraEnd = (runningOffset + paraLen).coerceAtMost(block.endOffset.coerceAtLeast(runningOffset + paraLen))
-            val styledAnnotated = applyHighlightSpans(
-              base = baseAnnotated,
-              paragraphStartOffset = paraStart,
-              paragraphEndOffset = paraEnd,
-              chapterHighlights = chapterHighlights,
-              conversionMode = mode,
-              isDarkTheme = settings.theme.isDark
-            )
+
+            val styledAnnotated = if (rangedHighlights.isNotEmpty()) {
+              while (nextRangeIdx < rangedHighlights.size && rangedHighlights[nextRangeIdx].startOffset < paraEnd) {
+                activeRanged.add(rangedHighlights[nextRangeIdx])
+                nextRangeIdx++
+              }
+              if (activeRanged.isNotEmpty()) {
+                activeRanged.removeAll { it.endOffset <= paraStart }
+              }
+              if (activeRanged.isNotEmpty()) {
+                paragraphCandidates.clear()
+                paragraphCandidates.addAll(activeRanged)
+                if (paragraphCandidates.size > 1) {
+                  paragraphCandidates.sortBy { it.originalIndex }
+                }
+                applyHighlightSpans(
+                  base = baseAnnotated,
+                  paragraphStartOffset = paraStart,
+                  paragraphEndOffset = paraEnd,
+                  preparedHighlights = paragraphCandidates,
+                  matchedFlags = matchedFlags
+                )
+              } else {
+                baseAnnotated
+              }
+            } else {
+              baseAnnotated
+            }
+
             result.add(
               StyledReaderBlock.Text(
                 content = styledAnnotated,
@@ -3337,6 +3523,28 @@ internal fun buildStyledBlocks(
       is ReaderContentBlock.PdfPageBlock -> Unit
     }
   }
+
+  // Fallback substring scan only for highlights with invalid offsets or drifted offsets that missed range matching
+  if (preparedHighlights.isNotEmpty()) {
+    val unmatchedHighlights = preparedHighlights.filter { !matchedFlags[it.originalIndex] }
+    if (unmatchedHighlights.isNotEmpty()) {
+      for (i in result.indices) {
+        val block = result[i]
+        if (block is StyledReaderBlock.Text) {
+          val updated = applyHighlightSpans(
+            base = block.content,
+            paragraphStartOffset = block.startOffset,
+            paragraphEndOffset = block.endOffset,
+            preparedHighlights = unmatchedHighlights
+          )
+          if (updated !== block.content) {
+            result[i] = block.copy(content = updated)
+          }
+        }
+      }
+    }
+  }
+
   return result
 }
 
