@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -923,7 +924,7 @@ fun ComicReaderView(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.width(62.dp)
+                modifier = Modifier.widthIn(min = 62.dp)
               )
               AccessibleSlider(
                 value = sliderValue,
@@ -1067,12 +1068,16 @@ private fun ComicPageImageView(
     }
   }
 
+  val pageDescription = remember(source, pageNumber) {
+    (source as? ComicPageSource.ImageFile)?.altText?.takeIf { it.isNotBlank() } ?: "漫画第 $pageNumber 页"
+  }
+
   when (val state = loadState) {
     is ComicLoadState.Ready -> {
       if (fillViewport) {
         Image(
           bitmap = state.bitmap,
-          contentDescription = "漫画第 $pageNumber 页",
+          contentDescription = pageDescription,
           contentScale = ContentScale.Fit,
           modifier = modifier.fillMaxSize()
         )
@@ -1081,7 +1086,7 @@ private fun ComicPageImageView(
           .coerceIn(0.25f, 3.5f)
         Image(
           bitmap = state.bitmap,
-          contentDescription = "漫画第 $pageNumber 页",
+          contentDescription = pageDescription,
           contentScale = ContentScale.FillWidth,
           modifier = modifier
             .fillMaxWidth()
@@ -1119,7 +1124,7 @@ private fun ComicPageImageView(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
           Icon(
             Icons.Default.BrokenImage,
-            contentDescription = "第 $pageNumber 页加载失败",
+            contentDescription = null,
             tint = canvasOnBg.copy(alpha = 0.55f),
             modifier = Modifier.size(30.dp)
           )

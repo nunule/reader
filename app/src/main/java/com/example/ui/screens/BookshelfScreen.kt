@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +33,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -57,6 +60,8 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -83,7 +88,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import com.example.ui.components.AccessibleColorSwatchRow
+import com.example.ui.components.AccessibleSegmentedControl
 import com.example.ui.components.ColorSwatchOption
+import com.example.ui.components.liveStatus
+import com.example.ui.components.semanticHeading
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -99,6 +107,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -238,12 +250,16 @@ fun BookshelfScreen(
               fontSize = 19.sp,
               fontWeight = FontWeight.Bold,
               fontFamily = PlusJakartaSansFontFamily,
-              color = MaterialTheme.colorScheme.onBackground
+              color = MaterialTheme.colorScheme.onBackground,
+              modifier = Modifier
+                .liveStatus(LiveRegionMode.Polite)
+                .testTag("bookshelf_selection_count")
             )
           } else if (isSearching) {
             OutlinedTextField(
               value = searchQuery,
               onValueChange = { viewModel.setSearchQuery(it) },
+              label = { Text("搜索书籍") },
               placeholder = { Text("搜索书名、作者或分组", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) },
               singleLine = true,
               shape = CircleShape,
@@ -273,7 +289,8 @@ fun BookshelfScreen(
                 fontWeight = FontWeight.Bold,
                 fontFamily = PlusJakartaSansFontFamily,
                 letterSpacing = (-0.6).sp,
-                color = MaterialTheme.colorScheme.onBackground
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.semanticHeading()
               )
               Spacer(modifier = Modifier.width(8.dp))
               if (pixelStyle) {
@@ -350,27 +367,30 @@ fun BookshelfScreen(
                 shape = RoundedCornerShape(14.dp),
                 containerColor = MaterialTheme.colorScheme.surface
               ) {
-                SortMode.entries.forEach { mode ->
-                  DropdownMenuItem(
-                    text = {
-                      Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (sortMode == mode) {
-                          Icon(
-                            Icons.Default.Check,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                          )
-                          Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.selectableGroup()) {
+                  SortMode.entries.forEach { mode ->
+                    DropdownMenuItem(
+                      text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                          if (sortMode == mode) {
+                            Icon(
+                              Icons.Default.Check,
+                              contentDescription = null,
+                              tint = MaterialTheme.colorScheme.primary,
+                              modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                          }
+                          Text(mode.label, fontWeight = if (sortMode == mode) FontWeight.SemiBold else FontWeight.Normal)
                         }
-                        Text(mode.label, fontWeight = if (sortMode == mode) FontWeight.SemiBold else FontWeight.Normal)
-                      }
-                    },
-                    onClick = {
-                      viewModel.setSortMode(mode)
-                      sortMenuExpanded = false
-                    }
-                  )
+                      },
+                      onClick = {
+                        viewModel.setSortMode(mode)
+                        sortMenuExpanded = false
+                      },
+                      modifier = Modifier.semantics { selected = sortMode == mode }
+                    )
+                  }
                 }
               }
             }
@@ -425,11 +445,21 @@ fun BookshelfScreen(
                 modifier = Modifier.size(16.dp)
               )
               Spacer(modifier = Modifier.width(8.dp))
-              Text("导入中", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+              Text(
+                text = "导入中",
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                modifier = Modifier.liveStatus(LiveRegionMode.Polite)
+              )
             } else {
-              Icon(Icons.Default.Add, contentDescription = "导入书籍", modifier = Modifier.size(20.dp))
+              Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
               Spacer(modifier = Modifier.width(6.dp))
-              Text("导入书籍", fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+              Text(
+                text = "导入书籍",
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.5.sp,
+                modifier = Modifier.liveStatus(LiveRegionMode.Polite)
+              )
             }
           }
         }
@@ -468,39 +498,18 @@ fun BookshelfScreen(
           modifier = Modifier.fillMaxWidth()
         ) {
           item(key = "filter_mode_toggle") {
-            Surface(
-              shape = CircleShape,
-              color = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceVariant,
-              border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-              Row(modifier = Modifier.padding(2.dp)) {
-                BookshelfFilterType.entries.forEach { type ->
-                  val active = filterType == type
-                  Surface(
-                    onClick = { viewModel.setFilterType(type) },
-                    shape = CircleShape,
-                    color = when {
-                      active && pixelStyle -> MaterialTheme.colorScheme.secondaryContainer
-                      active -> MaterialTheme.colorScheme.surface
-                      else -> Color.Transparent
-                    },
-                    modifier = Modifier.testTag("filter_mode_${type.name.lowercase()}")
-                  ) {
-                    Text(
-                      text = type.label,
-                      fontSize = 11.sp,
-                      fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                      color = when {
-                        active && pixelStyle -> MaterialTheme.colorScheme.onSecondaryContainer
-                        active -> MaterialTheme.colorScheme.onSurface
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                      },
-                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                  }
-                }
-              }
-            }
+            AccessibleSegmentedControl(
+              options = BookshelfFilterType.entries.map { it.label },
+              selectedIndex = BookshelfFilterType.entries.indexOf(filterType).coerceAtLeast(0),
+              onSelect = { idx ->
+                BookshelfFilterType.entries.getOrNull(idx)?.let { viewModel.setFilterType(it) }
+              },
+              fillMaxWidth = false,
+              compact = true,
+              fontSize = 11.sp,
+              fontFamily = null,
+              itemTestTags = BookshelfFilterType.entries.map { "filter_mode_${it.name.lowercase()}" }
+            )
           }
 
           if (filterType == BookshelfFilterType.GROUP) {
@@ -527,21 +536,19 @@ fun BookshelfScreen(
               )
             }
             item(key = "manage_groups") {
-              FilterChip(
-                selected = false,
+              AssistChip(
                 onClick = { showGroupManagerDialog = true },
                 leadingIcon = {
                   Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
                 },
                 label = { Text("管理分组", fontSize = 12.sp) },
                 shape = chipShape,
-                colors = FilterChipDefaults.filterChipColors(
+                colors = AssistChipDefaults.assistChipColors(
                   containerColor = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
                   labelColor = MaterialTheme.colorScheme.onSurface
                 ),
-                border = if (pixelStyle) null else FilterChipDefaults.filterChipBorder(
+                border = if (pixelStyle) null else AssistChipDefaults.assistChipBorder(
                   enabled = true,
-                  selected = false,
                   borderColor = MaterialTheme.colorScheme.outline,
                   borderWidth = 0.5.dp
                 ),
@@ -938,7 +945,8 @@ fun ModernHeroReadingCard(
         book = book,
         loadCoverData = loadCoverData,
         width = 74.dp,
-        height = 108.dp
+        height = 108.dp,
+        decorative = true
       )
 
       Spacer(modifier = Modifier.width(18.dp))
@@ -1025,7 +1033,7 @@ fun ModernHeroReadingCard(
             contentColor = MaterialTheme.colorScheme.onPrimary
           ),
           contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp),
-          modifier = Modifier.height(36.dp)
+          modifier = Modifier.heightIn(min = 48.dp)
         ) {
           Text("继续阅读", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
@@ -1052,13 +1060,23 @@ fun ModernBookGridItem(
 ) {
   var menuExpanded by remember { mutableStateOf(false) }
 
+  val itemInteractionModifier = if (isSelectionMode) {
+    Modifier.toggleable(
+      value = isSelected,
+      role = Role.Checkbox,
+      onValueChange = { onClick() }
+    )
+  } else {
+    Modifier.combinedClickable(
+      onClick = onClick,
+      onLongClick = onLongClick
+    )
+  }
+
   Column(
     modifier = Modifier
       .width(108.dp)
-      .combinedClickable(
-        onClick = onClick,
-        onLongClick = onLongClick
-      )
+      .then(itemInteractionModifier)
       .testTag("book_item_${book.id}")
   ) {
     Box(modifier = Modifier.width(108.dp).height(156.dp)) {
@@ -1066,7 +1084,8 @@ fun ModernBookGridItem(
         book = book,
         loadCoverData = loadCoverData,
         width = 108.dp,
-        height = 156.dp
+        height = 156.dp,
+        decorative = true
       )
 
       if (book.isPinned && !isSelectionMode) {
@@ -1102,7 +1121,7 @@ fun ModernBookGridItem(
           contentAlignment = Alignment.Center
         ) {
           if (isSelected) {
-            Icon(Icons.Default.Check, contentDescription = "已选中", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
           }
         }
       } else if (book.isFavorite) {
@@ -1180,7 +1199,7 @@ fun ModernBookGridItem(
           IconButton(onClick = { menuExpanded = true }) {
             Icon(
               Icons.Default.MoreVert,
-              contentDescription = "操作",
+              contentDescription = "${book.title} 的更多操作",
               tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
               modifier = Modifier.size(18.dp)
             )
@@ -1265,13 +1284,23 @@ fun ModernBookListItem(
   val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
   val pixelStyle = isPixelStyle
 
+  val itemInteractionModifier = if (isSelectionMode) {
+    Modifier.toggleable(
+      value = isSelected,
+      role = Role.Checkbox,
+      onValueChange = { onClick() }
+    )
+  } else {
+    Modifier.combinedClickable(
+      onClick = onClick,
+      onLongClick = onLongClick
+    )
+  }
+
   Card(
     modifier = Modifier
       .fillMaxWidth()
-      .combinedClickable(
-        onClick = onClick,
-        onLongClick = onLongClick
-      )
+      .then(itemInteractionModifier)
       .testTag("book_item_${book.id}"),
     shape = RoundedCornerShape(if (pixelStyle) 22.dp else 16.dp),
     colors = CardDefaults.cardColors(
@@ -1303,7 +1332,8 @@ fun ModernBookListItem(
           book = book,
           loadCoverData = loadCoverData,
           width = 60.dp,
-          height = 88.dp
+          height = 88.dp,
+          decorative = true
         )
         if (book.isPinned && !isSelectionMode) {
           Box(
@@ -1418,13 +1448,13 @@ fun ModernBookListItem(
           contentAlignment = Alignment.Center
         ) {
           if (isSelected) {
-            Icon(Icons.Default.Check, contentDescription = "已选中", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
           }
         }
       } else {
         Box {
           IconButton(onClick = { menuExpanded = true }) {
-            Icon(Icons.Default.MoreVert, contentDescription = "操作", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Default.MoreVert, contentDescription = "${book.title} 的更多操作", tint = MaterialTheme.colorScheme.onSurfaceVariant)
           }
           DropdownMenu(
             expanded = menuExpanded,
@@ -1556,7 +1586,12 @@ fun ModernCoverEditorDialog(
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(8.dp))
-        Text("定制书籍装帧", fontWeight = FontWeight.SemiBold, fontFamily = PlusJakartaSansFontFamily)
+        Text(
+          text = "定制书籍装帧",
+          fontWeight = FontWeight.SemiBold,
+          fontFamily = PlusJakartaSansFontFamily,
+          modifier = Modifier.semanticHeading()
+        )
       }
     },
     text = {
@@ -1573,7 +1608,8 @@ fun ModernCoverEditorDialog(
             coverImageData = previewBytes
           ),
           width = 115.dp,
-          height = 168.dp
+          height = 168.dp,
+          decorative = false
         )
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -1651,7 +1687,9 @@ fun ModernCoverEditorDialog(
         Spacer(modifier = Modifier.height(8.dp))
 
         Row(
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier
+            .fillMaxWidth()
+            .selectableGroup(),
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           patternOptions.forEach { (pattern, label) ->

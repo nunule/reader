@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,7 +48,8 @@ fun BookCoverView(
   loadCoverData: suspend (Long) -> ByteArray?,
   modifier: Modifier = Modifier,
   width: Dp = 105.dp,
-  height: Dp = 152.dp
+  height: Dp = 152.dp,
+  decorative: Boolean = false
 ) {
   val cacheVersion by BookCoverCache.invalidationVersion.collectAsState()
   val coverBitmap by produceState<ImageBitmap?>(
@@ -74,7 +76,8 @@ fun BookCoverView(
     coverBitmap = coverBitmap,
     modifier = modifier,
     width = width,
-    height = height
+    height = height,
+    decorative = decorative
   )
 }
 
@@ -83,7 +86,8 @@ fun BookCoverView(
   book: BookEntity,
   modifier: Modifier = Modifier,
   width: Dp = 105.dp,
-  height: Dp = 152.dp
+  height: Dp = 152.dp,
+  decorative: Boolean = false
 ) {
   val coverBytes = book.coverImageData
   val coverBitmap by produceState<ImageBitmap?>(
@@ -108,7 +112,8 @@ fun BookCoverView(
     coverBitmap = coverBitmap,
     modifier = modifier,
     width = width,
-    height = height
+    height = height,
+    decorative = decorative
   )
 }
 
@@ -122,7 +127,8 @@ private fun BookCoverContent(
   coverBitmap: ImageBitmap?,
   modifier: Modifier = Modifier,
   width: Dp = 105.dp,
-  height: Dp = 152.dp
+  height: Dp = 152.dp,
+  decorative: Boolean = true
 ) {
   // Curated Nordic / Architectural matte editorial tones (no garish saturated gradients)
   val editorialPalette = remember(coverColorHex) {
@@ -173,7 +179,7 @@ private fun BookCoverContent(
     if (coverBitmap != null) {
       Image(
         bitmap = coverBitmap,
-        contentDescription = title,
+        contentDescription = if (decorative) null else title,
         modifier = Modifier.fillMaxSize(),
         contentScale = ContentScale.Crop
       )
@@ -267,6 +273,7 @@ private fun BookCoverContent(
       Column(
         modifier = Modifier
           .fillMaxSize()
+          .then(if (decorative) Modifier.clearAndSetSemantics {} else Modifier)
           .padding(
             start = if (isCompact) 9.dp else 13.dp,
             end = if (isCompact) 7.dp else 11.dp,

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +32,8 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -71,11 +74,11 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -110,52 +113,61 @@ fun PillSegmentedTabBar(
     border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
     modifier = modifier
       .fillMaxWidth()
-      .height(44.dp)
+      .heightIn(min = 48.dp)
   ) {
-    BoxWithConstraints(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(4.dp)
-    ) {
-      val tabWidth = maxWidth / tabs.size
-      val indicatorOffset by animateDpAsState(
-        targetValue = tabWidth * safeIndex,
-        animationSpec = spring(
-          dampingRatio = 0.80f,
-          stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "${testTagPrefix}_pill_offset"
-      )
+    val density = LocalDensity.current
+    var innerWidthPx by remember { mutableIntStateOf(0) }
+    val tabWidth = with(density) { (innerWidthPx.toFloat() / tabs.size.coerceAtLeast(1)).toDp() }
+    val indicatorOffset by animateDpAsState(
+      targetValue = tabWidth * safeIndex,
+      animationSpec = spring(
+        dampingRatio = 0.80f,
+        stiffness = Spring.StiffnessMediumLow
+      ),
+      label = "${testTagPrefix}_pill_offset"
+    )
 
-      // Smooth gliding full-capsule active indicator
-      Box(
-        modifier = Modifier
-          .offset(x = indicatorOffset)
-          .width(tabWidth)
-          .fillMaxHeight()
-          .then(
-            if (pixelStyle) Modifier
-            else Modifier.shadow(
-              elevation = if (isDark) 2.dp else 3.dp,
-              shape = CircleShape,
-              ambientColor = Color.Black.copy(alpha = if (isDark) 0.35f else 0.12f),
-              spotColor = Color.Black.copy(alpha = if (isDark) 0.35f else 0.12f)
-            )
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(4.dp)
+        .onSizeChanged { innerWidthPx = it.width }
+    ) {
+      // Smooth gliding full-capsule active indicator matching dynamic tab row height
+      Box(modifier = Modifier.matchParentSize()) {
+        if (innerWidthPx > 0) {
+          Box(
+            modifier = Modifier
+              .offset(x = indicatorOffset)
+              .width(tabWidth)
+              .fillMaxHeight()
+              .then(
+                if (pixelStyle) Modifier
+                else Modifier.shadow(
+                  elevation = if (isDark) 2.dp else 3.dp,
+                  shape = CircleShape,
+                  ambientColor = Color.Black.copy(alpha = if (isDark) 0.35f else 0.12f),
+                  spotColor = Color.Black.copy(alpha = if (isDark) 0.35f else 0.12f)
+                )
+              )
+              .clip(CircleShape)
+              .background(if (pixelStyle) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
+              .then(
+                if (pixelStyle) Modifier
+                else Modifier.border(
+                  width = 0.5.dp,
+                  color = MaterialTheme.colorScheme.outline,
+                  shape = CircleShape
+                )
+              )
           )
-          .clip(CircleShape)
-          .background(if (pixelStyle) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
-          .then(
-            if (pixelStyle) Modifier
-            else Modifier.border(
-              width = 0.5.dp,
-              color = MaterialTheme.colorScheme.outline,
-              shape = CircleShape
-            )
-          )
-      )
+        }
+      }
 
       Row(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .selectableGroup(),
         verticalAlignment = Alignment.CenterVertically
       ) {
         tabs.forEachIndexed { index, title ->
@@ -174,24 +186,26 @@ fun PillSegmentedTabBar(
           Box(
             modifier = Modifier
               .weight(1f)
-              .fillMaxHeight()
+              .heightIn(min = 48.dp)
               .clip(CircleShape)
-              .semantics { selected = isSelected }
-              .clickable(
+              .selectable(
+                selected = isSelected,
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true),
                 role = Role.Tab,
                 onClick = { onSelect(index) }
               )
+              .padding(horizontal = 6.dp, vertical = 6.dp)
               .testTag("${testTagPrefix}_$index"),
             contentAlignment = Alignment.Center
           ) {
             Text(
               text = title,
               fontSize = 13.sp,
-              fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+              fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
               color = textColor,
-              maxLines = 1,
+              textAlign = TextAlign.Center,
+              maxLines = 2,
               overflow = TextOverflow.Ellipsis
             )
           }
