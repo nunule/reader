@@ -27,8 +27,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.example.parser.PdfPageBitmapCache
 import com.example.preferences.AppThemeMode
 import com.example.preferences.AppUiStyle
+import com.example.ui.components.EpubImageCache
 import com.example.ui.components.LiquidGlassBottomBar
 import com.example.ui.components.PixelBottomNavBar
 import com.example.ui.components.PrivacyLockOverlay
@@ -40,12 +42,15 @@ import com.example.ui.theme.LocalAppUiStyle
 import com.example.ui.theme.ReaderLifeTheme
 import com.example.viewmodel.NavigationTab
 import com.example.viewmodel.ReaderViewModel
+import java.io.File
 
 class MainActivity : ComponentActivity() {
   private val viewModel: ReaderViewModel by viewModels()
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    EpubImageCache.configureAllowedRoot(File(filesDir, "epub_images"))
+    PdfPageBitmapCache.configureAllowedRoot(File(filesDir, "pdf_books"))
     enableEdgeToEdge()
     setContent {
       val settings by viewModel.readerSettings.collectAsState()
