@@ -25,10 +25,15 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
     name: Test, Build APK & Publish Release
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -101,6 +106,15 @@ jobs:
 
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Upload unit test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-debug-unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Build installable APK
         id: build
@@ -182,17 +196,53 @@ jobs:
             "$APKSIGNER" verify --print-certs "$APK_PATH"
           fi
 
+          # Generate standard SHA-256 checksum file referencing only the APK filename
+          # so `sha256sum -c <apk_name>.sha256` works cleanly after download.
+          SHA256_NAME="${APK_NAME}.sha256"
+          SHA256_PATH="dist/${SHA256_NAME}"
+          (cd dist && sha256sum "$APK_NAME" > "$SHA256_NAME")
+          APK_SHA256="$(cut -d ' ' -f 1 "$SHA256_PATH")"
+          APK_SIZE_BYTES="$(stat -c%s "$APK_PATH")"
+          APK_SIZE="$(numfmt --to=iec-i --suffix=B --format='%.2f' "$APK_SIZE_BYTES")"
+
           {
             echo "apk_path=${APK_PATH}"
             echo "apk_name=${APK_NAME}"
+            echo "apk_size=${APK_SIZE}"
+            echo "apk_sha256=${APK_SHA256}"
+            echo "sha256_path=${SHA256_PATH}"
+            echo "sha256_name=${SHA256_NAME}"
             echo "signing_note=${SIGNING_NOTE}"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Write build summary
+        env:
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          RELEASE_NAME: ${{ steps.meta.outputs.release_name }}
+          APK_NAME: ${{ steps.build.outputs.apk_name }}
+          APK_SIZE: ${{ steps.build.outputs.apk_size }}
+          APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}
+          SHA256_NAME: ${{ steps.build.outputs.sha256_name }}
+          SIGNING_NOTE: ${{ steps.build.outputs.signing_note }}
+        run: |
+          {
+            echo "### Android APK Release Build"
+            echo ""
+            echo "- **Release**: \`${RELEASE_NAME}\` (\`${TAG_NAME}\`)"
+            echo "- **File**: \`${APK_NAME}\`"
+            echo "- **Size**: \`${APK_SIZE}\`"
+            echo "- **SHA-256**: \`${APK_SHA256}\`"
+            echo "- **Checksum file**: \`${SHA256_NAME}\`"
+            echo "- **Signing**: ${SIGNING_NOTE}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.build.outputs.apk_name }}
-          path: ${{ steps.build.outputs.apk_path }}
+          path: |
+            ${{ steps.build.outputs.apk_path }}
+            ${{ steps.build.outputs.sha256_path }}
           if-no-files-found: error
           retention-days: 7
 
@@ -207,5 +257,10 @@ jobs:
           body: |
             ### Android APK
             - **File**: `${{ steps.build.outputs.apk_name }}`
+            - **Size**: `${{ steps.build.outputs.apk_size }}`
+            - **SHA-256**: `${{ steps.build.outputs.apk_sha256 }}`
+            - **Checksum file**: `${{ steps.build.outputs.sha256_name }}` (verify with `sha256sum -c ${{ steps.build.outputs.sha256_name }}`)
             - **Signing**: ${{ steps.build.outputs.signing_note }}
-          files: ${{ steps.build.outputs.apk_path }}
+          files: |
+            ${{ steps.build.outputs.apk_path }}
+            ${{ steps.build.outputs.sha256_path }}
