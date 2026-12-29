@@ -774,6 +774,8 @@ fun ReaderScreen(
                   textColor = readerRenderSettings.theme.textColor,
                   isDarkTheme = readerRenderSettings.theme.isDark,
                   maxHeightDp = maxScrollImageDp,
+                  mutedTextColor = readerRenderSettings.theme.mutedTextColor,
+                  mutedIconColor = readerRenderSettings.theme.mutedIconColor,
                   modifier = Modifier.fillMaxWidth()
                 )
               }
@@ -835,6 +837,8 @@ fun ReaderScreen(
           showBattery = settings.showStatusBarBattery,
           showPage = settings.showStatusBarPage,
           showProgress = settings.showStatusBarProgress,
+          mutedTextColor = settings.theme.mutedTextColor,
+          mutedIconColor = settings.theme.mutedIconColor,
           modifier = Modifier
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
@@ -1002,7 +1006,7 @@ fun ReaderScreen(
           .height(2.5.dp)
           .testTag("autoread_progress_bar"),
         color = accentColor.copy(alpha = 0.72f),
-        trackColor = settings.theme.textColor.copy(alpha = 0.10f)
+        trackColor = settings.theme.trackColor
       )
     }
 
@@ -1598,7 +1602,7 @@ fun ReaderSettingsSheetContent(
     checkedTrackColor = accent,
     uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
     uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-    uncheckedBorderColor = Color.Transparent
+    uncheckedBorderColor = MaterialTheme.colorScheme.outline
   )
 
   val sheetScrollGuard = rememberSheetScrollGuard()
@@ -1694,7 +1698,7 @@ fun ReaderSettingsSheetContent(
                 text = "实时预览 · ${settings.fontSizeSp.toInt()}sp · ${settings.fontWeightLabel} · ${String.format(Locale.getDefault(), "%.1f", settings.lineHeightFactor)}x · $indentSummary",
                 fontSize = 10.sp,
                 letterSpacing = 0.2.sp,
-                color = settings.theme.textColor.copy(alpha = 0.55f),
+                color = settings.theme.mutedTextColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(bottom = 6.dp)
@@ -2142,7 +2146,7 @@ fun ReaderSettingsSheetContent(
                   text = "纸张预览 · ${settings.theme.label}",
                   fontSize = 10.sp,
                   letterSpacing = 0.2.sp,
-                  color = settings.theme.textColor.copy(alpha = 0.55f)
+                  color = settings.theme.mutedTextColor
                 )
                 WavyDialogueText(
                   text = androidx.compose.ui.text.AnnotatedString("静夜清光映素纸，一卷好书伴灯眠。"),
@@ -3393,7 +3397,7 @@ fun TocBottomSheetContent(
                       Text(
                         text = dateFormat.format(Date(bm.createdAt)),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                       )
                     }
                     IconButton(onClick = { onDeleteBookmark(bm) }) {
@@ -3437,7 +3441,7 @@ fun TocBottomSheetContent(
                 OutlinedButton(
                   onClick = { onExportNotes(true) },
                   shape = RoundedCornerShape(12.dp),
-                  border = BorderStroke(0.5.dp, hairline),
+                  border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
                   modifier = Modifier
                     .weight(1f)
                     .testTag("export_notes_md_button")
@@ -3449,7 +3453,7 @@ fun TocBottomSheetContent(
                 OutlinedButton(
                   onClick = { onExportNotes(false) },
                   shape = RoundedCornerShape(12.dp),
-                  border = BorderStroke(0.5.dp, hairline),
+                  border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
                   modifier = Modifier
                     .weight(1f)
                     .testTag("export_notes_txt_button")
@@ -3556,7 +3560,7 @@ fun TocBottomSheetContent(
                       Text(
                         text = dateFormat.format(Date(hl.createdAt)),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                       )
                     }
                   }

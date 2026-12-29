@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.preferences.ReaderTheme
 import com.example.preferences.TapZonePreset
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -73,7 +74,9 @@ fun ReaderStatusBar(
   showBattery: Boolean,
   showPage: Boolean,
   showProgress: Boolean,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  mutedTextColor: Color = textColor.copy(alpha = ReaderTheme.MUTED_TEXT_ALPHA),
+  mutedIconColor: Color = textColor.copy(alpha = ReaderTheme.MUTED_ICON_ALPHA)
 ) {
   val context = LocalContext.current
   val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
@@ -150,7 +153,8 @@ fun ReaderStatusBar(
     }
   }
 
-  val mutedColor = textColor.copy(alpha = 0.48f)
+  val statusTextColor = mutedTextColor
+  val statusIconColor = mutedIconColor
 
   Row(
     modifier = modifier
@@ -169,7 +173,7 @@ fun ReaderStatusBar(
         Text(
           text = currentTime,
           fontSize = 10.5.sp,
-          color = mutedColor,
+          color = statusTextColor,
           maxLines = 1,
           modifier = Modifier.testTag("status_bar_time")
         )
@@ -181,14 +185,14 @@ fun ReaderStatusBar(
         Icon(
           imageVector = if (isCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd,
           contentDescription = "电量 $batteryPercent%",
-          tint = mutedColor,
+          tint = statusIconColor,
           modifier = Modifier.size(12.dp)
         )
         Spacer(modifier = Modifier.width(2.dp))
         Text(
           text = "$batteryPercent%",
           fontSize = 10.5.sp,
-          color = mutedColor,
+          color = statusTextColor,
           maxLines = 1,
           modifier = Modifier.testTag("status_bar_battery")
         )
@@ -197,7 +201,7 @@ fun ReaderStatusBar(
         Text(
           text = chapterTitle,
           fontSize = 10.5.sp,
-          color = mutedColor,
+          color = statusTextColor,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis
         )
@@ -212,7 +216,7 @@ fun ReaderStatusBar(
         Text(
           text = pageText,
           fontSize = 10.5.sp,
-          color = mutedColor,
+          color = statusTextColor,
           maxLines = 1,
           modifier = Modifier.testTag("status_bar_page")
         )
@@ -221,14 +225,14 @@ fun ReaderStatusBar(
         Text(
           text = "  •  ",
           fontSize = 10.5.sp,
-          color = mutedColor
+          color = statusTextColor
         )
       }
       if (showProgress) {
         Text(
           text = "${bookProgressPercent.coerceIn(0, 100)}%",
           fontSize = 10.5.sp,
-          color = mutedColor,
+          color = statusTextColor,
           maxLines = 1,
           modifier = Modifier.testTag("status_bar_progress")
         )

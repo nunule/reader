@@ -246,7 +246,7 @@ fun BookshelfScreen(
               shape = CircleShape,
               colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
                 focusedContainerColor = MaterialTheme.colorScheme.surface,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
               ),
@@ -538,7 +538,7 @@ fun BookshelfScreen(
                 border = if (pixelStyle) null else FilterChipDefaults.filterChipBorder(
                   enabled = true,
                   selected = false,
-                  borderColor = MaterialTheme.colorScheme.outlineVariant,
+                  borderColor = MaterialTheme.colorScheme.outline,
                   borderWidth = 0.5.dp
                 ),
                 modifier = Modifier.testTag("manage_groups_chip")
@@ -597,7 +597,7 @@ fun BookshelfScreen(
                 Icon(
                   Icons.Default.MenuBook,
                   contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                  tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                   modifier = Modifier.size(36.dp)
                 )
               }
@@ -904,8 +904,8 @@ fun ModernHeroReadingCard(
   val pixelStyle = isPixelStyle
   val cardContainer = if (pixelStyle) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
   val titleColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-  val subtitleColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
-  val progressTrack = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
+  val subtitleColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+  val progressTrack = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
 
   Card(
     modifier = Modifier
@@ -1169,7 +1169,7 @@ fun ModernBookGridItem(
             Icon(
               Icons.Default.MoreVert,
               contentDescription = "操作",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+              tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
               modifier = Modifier.size(18.dp)
             )
           }
@@ -1354,10 +1354,10 @@ fun ModernBookListItem(
           Text(
             text = dateFormat.format(Date(book.lastReadAt)),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
           )
           if (book.totalCharacters > 0) {
-            Text(" · ", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
+            Text(" · ", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f))
             Text(
               text = "${book.totalCharacters} 字",
               style = MaterialTheme.typography.labelSmall,
@@ -1376,7 +1376,7 @@ fun ModernBookListItem(
               .height(3.dp)
               .clip(CircleShape),
             color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant
+            trackColor = MaterialTheme.colorScheme.outline
           )
           Spacer(modifier = Modifier.width(8.dp))
           Text(
@@ -1398,7 +1398,7 @@ fun ModernBookListItem(
             .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
             .border(
               1.5.dp,
-              if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+              if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
               CircleShape
             ),
           contentAlignment = Alignment.Center

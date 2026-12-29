@@ -20,6 +20,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import com.example.preferences.ReaderSettings
+import com.example.preferences.ReaderTheme
 import com.example.reader.engine.DialogueEngine
 import kotlin.math.PI
 import kotlin.math.max
@@ -288,9 +289,10 @@ internal fun computeOpticalWeightStyle(
   return when {
     clamped < 380 -> {
       val t = (clamped - 100f) / 280f
+      val minAlpha = ReaderTheme.MUTED_TEXT_ALPHA
       OpticalWeightSpec(
         strokeWidthPx = 0f,
-        alphaFactor = (0.64f + t * 0.36f).coerceIn(0.64f, 1.0f)
+        alphaFactor = (minAlpha + t * (1f - minAlpha)).coerceIn(minAlpha, 1.0f)
       )
     }
     clamped <= 450 -> {

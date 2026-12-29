@@ -1398,6 +1398,8 @@ private fun SlotPageContent(
                   textColor = settings.theme.textColor,
                   isDarkTheme = settings.theme.isDark,
                   maxHeightDp = with(density) { element.heightPx.toDp() },
+                  mutedTextColor = settings.theme.mutedTextColor,
+                  mutedIconColor = settings.theme.mutedIconColor,
                   modifier = Modifier.fillMaxWidth()
                 )
               }
@@ -1442,6 +1444,8 @@ private fun SlotPageContent(
         showBattery = settings.showStatusBarBattery,
         showPage = settings.showStatusBarPage,
         showProgress = settings.showStatusBarProgress,
+        mutedTextColor = settings.theme.mutedTextColor,
+        mutedIconColor = settings.theme.mutedIconColor,
         modifier = Modifier.align(Alignment.BottomCenter)
       )
     }

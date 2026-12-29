@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -167,6 +168,7 @@ fun HighlightActionSheetContent(
 
   val clipboard = LocalClipboardManager.current
   val hairline = MaterialTheme.colorScheme.outlineVariant
+  val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
   val resolvedSelection = remember(sentences, selectedIndices, paragraphText, paragraphStartOffset) {
     val sorted = selectedIndices.filter { it in sentences.indices }.sorted()
@@ -236,6 +238,7 @@ fun HighlightActionSheetContent(
 
     // Selectable sentence chips
     val highlightTint = ReaderSettings.parseColorSafe(selectedColorHex)
+    val selectedChipAlpha = if (isDark) 0.24f else 0.42f
     Column(
       verticalArrangement = Arrangement.spacedBy(6.dp),
       modifier = Modifier
@@ -247,7 +250,7 @@ fun HighlightActionSheetContent(
         val isSelected = idx in selectedIndices
         Surface(
           shape = RoundedCornerShape(12.dp),
-          color = if (isSelected) highlightTint.copy(alpha = 0.42f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+          color = if (isSelected) highlightTint.copy(alpha = selectedChipAlpha) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
           border = BorderStroke(
             width = if (isSelected) 1.2.dp else 0.5.dp,
             color = if (isSelected) MaterialTheme.colorScheme.primary else hairline
@@ -323,7 +326,7 @@ fun HighlightActionSheetContent(
           onCopied()
         },
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(0.5.dp, hairline),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.testTag("highlight_copy_button")
       ) {
         Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -357,7 +360,7 @@ fun HighlightActionSheetContent(
         OutlinedButton(
           onClick = { onDelete(existingHighlight) },
           shape = RoundedCornerShape(12.dp),
-          border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+          border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.80f)),
           colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
           modifier = Modifier.testTag("highlight_delete_button")
         ) {
