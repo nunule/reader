@@ -17,9 +17,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatColorText
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
@@ -110,10 +114,11 @@ import com.example.backup.RestoreMode
 import com.example.notifications.ReminderScheduler
 import com.example.preferences.AppThemeMode
 import com.example.preferences.AppUiStyle
-import com.example.preferences.CustomFontLoader
+import com.example.preferences.CharacterShortcutMode
 import com.example.preferences.PageTurnMode
 import com.example.preferences.ReaderTheme
 import com.example.preferences.SYSTEM_FONT_ID
+import com.example.preferences.rememberResolvedFontEntry
 import com.example.ui.components.PinSetupDialog
 import com.example.ui.components.PinVerifyDialog
 import com.example.ui.components.UiStyleSelectorSection
@@ -147,6 +152,7 @@ fun SettingsScreen(
   var showPaperDialog by remember { mutableStateOf(false) }
   var showFontDialog by remember { mutableStateOf(false) }
   var showPageTurnDialog by remember { mutableStateOf(false) }
+  var showCharacterShortcutDialog by remember { mutableStateOf(false) }
   var showPinSetupDialog by remember { mutableStateOf(false) }
   var showDisablePinDialog by remember { mutableStateOf(false) }
   var isChangingExistingPin by remember { mutableStateOf(false) }
@@ -544,6 +550,13 @@ fun SettingsScreen(
               viewModel.updateReaderSettings { it.copy(tapToTurnPageEnabled = isChecked) }
             }
           )
+          HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = hairline)
+          ModernSettingsClickableRow(
+            icon = Icons.Default.Keyboard,
+            title = "键盘字符快捷键",
+            value = settings.characterShortcutMode.label,
+            onClick = { showCharacterShortcutDialog = true }
+          )
         }
       }
 
@@ -753,6 +766,38 @@ fun SettingsScreen(
     )
   }
 
+  // Character Shortcut Mode Dialog
+  if (showCharacterShortcutDialog) {
+    AlertDialog(
+      onDismissRequest = { showCharacterShortcutDialog = false },
+      shape = RoundedCornerShape(20.dp),
+      containerColor = MaterialTheme.colorScheme.surface,
+      title = { Text("键盘字符快捷键模式", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading()) },
+      text = {
+        ScrollableDialogContent(
+          modifier = Modifier.selectableGroup(),
+          verticalSpacing = 6.dp
+        ) {
+          CharacterShortcutMode.entries.forEach { mode ->
+            val selected = settings.characterShortcutMode == mode
+            AccessibleRadioOptionRow(
+              title = mode.label,
+              subtitle = mode.description,
+              selected = selected,
+              onClick = {
+                viewModel.updateReaderSettings { it.copy(characterShortcutMode = mode) }
+                showCharacterShortcutDialog = false
+              }
+            )
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showCharacterShortcutDialog = false }) { Text("关闭") }
+      }
+    )
+  }
+
   // Default Font Picker Dialog
   if (showFontDialog) {
     AlertDialog(
@@ -761,26 +806,33 @@ fun SettingsScreen(
       containerColor = MaterialTheme.colorScheme.surface,
       title = { Text("阅读字体管理", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading()) },
       text = {
-        ScrollableDialogContent(verticalSpacing = 6.dp) {
-          Column(
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          LazyColumn(
             modifier = Modifier
               .fillMaxWidth()
-              .selectableGroup(),
+              .heightIn(max = 320.dp)
+              .selectableGroup()
+              .testTag("settings_font_picker_list"),
             verticalArrangement = Arrangement.spacedBy(6.dp)
           ) {
-            val sysSelected = settings.selectedFontId == SYSTEM_FONT_ID
-            AccessibleRadioOptionRow(
-              title = "系统自带",
-              selected = sysSelected,
-              onClick = {
-                viewModel.updateReaderSettings { it.copy(selectedFontId = SYSTEM_FONT_ID) }
-                showFontDialog = false
-              }
-            )
+            item(key = SYSTEM_FONT_ID) {
+              val sysSelected = settings.selectedFontId == SYSTEM_FONT_ID
+              AccessibleRadioOptionRow(
+                title = "系统自带",
+                selected = sysSelected,
+                onClick = {
+                  viewModel.updateReaderSettings { it.copy(selectedFontId = SYSTEM_FONT_ID) }
+                  showFontDialog = false
+                }
+              )
+            }
 
-            settings.customFonts.forEach { fontEntry ->
+            items(settings.customFonts, key = { it.id }) { fontEntry ->
               val selected = settings.selectedFontId == fontEntry.id
-              val entryFamily = remember(fontEntry.filePath) { CustomFontLoader.resolveEntry(fontEntry) }
+              val entryFamily = rememberResolvedFontEntry(fontEntry)
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically

@@ -1,5 +1,6 @@
 package com.example.reader.engine
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -7,16 +8,20 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.Constraints
 import kotlin.math.ceil
 
+@Immutable
 sealed interface PageElement {
+  @Immutable
   data class TextSegment(
     val text: AnnotatedString,
     val hasParagraphGapAfter: Boolean = false
   ) : PageElement
+  @Immutable
   data class ImageSegment(
     val imagePath: String,
     val altText: String,
     val heightPx: Int
   ) : PageElement
+  @Immutable
   data class LinkSegment(
     val targetChapterIndex: Int,
     val label: String,
@@ -24,16 +29,19 @@ sealed interface PageElement {
   ) : PageElement
 }
 
+@Immutable
 sealed interface StyledReaderBlock {
   val startOffset: Int
   val endOffset: Int
 
+  @Immutable
   data class Text(
     val content: AnnotatedString,
     override val startOffset: Int,
     override val endOffset: Int
   ) : StyledReaderBlock
 
+  @Immutable
   data class Image(
     val imagePath: String,
     val altText: String,
@@ -41,6 +49,7 @@ sealed interface StyledReaderBlock {
     override val endOffset: Int
   ) : StyledReaderBlock
 
+  @Immutable
   data class Link(
     val targetChapterIndex: Int,
     val label: String,
@@ -49,6 +58,7 @@ sealed interface StyledReaderBlock {
   ) : StyledReaderBlock
 }
 
+@Immutable
 data class ReaderPage(
   val pageIndex: Int,
   val isFirstPage: Boolean,

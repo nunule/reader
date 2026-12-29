@@ -23,6 +23,9 @@ import kotlinx.coroutines.withContext
 object BookCoverCache {
   private const val DEFAULT_TARGET_WIDTH_PX = 360
   private const val DEFAULT_TARGET_HEIGHT_PX = 520
+  internal const val MAX_COVER_DECODE_WIDTH_PX = 640
+  internal const val MAX_COVER_DECODE_HEIGHT_PX = 960
+  internal const val MAX_COVER_SOURCE_PIXELS = 100_000_000L
   private const val PIXEL_BUCKET_STEP = 64
 
   private val maxCacheKb: Int = run {
@@ -167,13 +170,23 @@ object BookCoverCache {
       val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
       if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+      val totalPixels = bounds.outWidth.toLong() * bounds.outHeight.toLong()
+      if (totalPixels > MAX_COVER_SOURCE_PIXELS) return null
 
-      val sampleSize = calculateInSampleSize(
+      val boundedReqWidth = targetWidthPx.coerceIn(1, MAX_COVER_DECODE_WIDTH_PX)
+      val boundedReqHeight = targetHeightPx.coerceIn(1, MAX_COVER_DECODE_HEIGHT_PX)
+      var sampleSize = calculateInSampleSize(
         srcWidth = bounds.outWidth,
         srcHeight = bounds.outHeight,
-        reqWidth = targetWidthPx,
-        reqHeight = targetHeightPx
+        reqWidth = boundedReqWidth,
+        reqHeight = boundedReqHeight
       )
+      // Guard against extreme aspect-ratio decompression bombs (e.g. 65536x100)
+      while (bounds.outWidth / sampleSize > MAX_COVER_DECODE_WIDTH_PX * 2 ||
+        bounds.outHeight / sampleSize > MAX_COVER_DECODE_HEIGHT_PX * 2
+      ) {
+        sampleSize *= 2
+      }
       val decodeOpts = BitmapFactory.Options().apply {
         inSampleSize = sampleSize
       }

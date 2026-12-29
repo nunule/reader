@@ -475,4 +475,75 @@ class PagePaginationAndTurnTest {
   @Test fun asyncLoad_swipeAdvances_slide() = assertAsyncLoadSwipeAdvancesAndNeverSnapsBack(PageTurnMode.SLIDE)
   @Test fun asyncLoad_swipeAdvances_simulation() = assertAsyncLoadSwipeAdvancesAndNeverSnapsBack(PageTurnMode.SIMULATION)
   @Test fun asyncLoad_swipeAdvances_cover() = assertAsyncLoadSwipeAdvancesAndNeverSnapsBack(PageTurnMode.COVER)
+
+  private fun assertZeroMidTurnSlotRecompositions(mode: PageTurnMode) {
+    var recompositions = 0
+    var settledPage by mutableIntStateOf(0)
+
+    composeTestRule.setContent {
+      androidx.compose.runtime.CompositionLocalProvider(
+        com.example.ui.components.LocalSlotPageRecompositionObserver provides { _, _ -> recompositions++ }
+      ) {
+        PagedReaderView(
+          chapterIndex = 0,
+          totalChapters = 2,
+          chapterTitle = "重绘性能测试",
+          renderedContent = buildLongChapter(),
+          settings = ReaderSettings(pageTurnMode = mode, fontSizeSp = 18f),
+          customWatermarkBitmap = null,
+          initialCharOffset = 0,
+          restoreRequest = null,
+          pageTurnEvents = MutableSharedFlow<PageTurnEvent>(),
+          onToggleControls = {},
+          onRequestPrevChapterEnd = {},
+          onRequestNextChapter = {},
+          onRestoreConsumed = {},
+          onProgressChanged = { idx, _, _, _ -> settledPage = idx }
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    assertEquals(0, settledPage)
+
+    val node = composeTestRule.onNodeWithTag("paged_reader_area")
+    // Start a multi-frame horizontal drag across 12 animation steps without releasing yet
+    val beforeDrag = recompositions
+    node.performTouchInput {
+      down(Offset(width * 0.85f, height * 0.5f))
+      // Move once to cross touch slop and enter TransitionPhase.NEXT
+      moveBy(Offset(-width * 0.08f, 0f), delayMillis = 16L)
+    }
+    composeTestRule.waitForIdle()
+    val afterPhaseEntry = recompositions
+
+    // Now drive 12 mid-turn frames while staying in TransitionPhase.NEXT
+    node.performTouchInput {
+      repeat(12) {
+        moveBy(Offset(-width * 0.03f, 0f), delayMillis = 16L)
+      }
+    }
+    composeTestRule.waitForIdle()
+    val midDragRecompositions = recompositions - afterPhaseEntry
+
+    // Release to settle onto page 1
+    node.performTouchInput { up() }
+    composeTestRule.waitForIdle()
+    assertEquals("Drag should settle on page 1 in $mode", 1, settledPage)
+
+    assertEquals(
+      "Expected 0 mid-turn SlotPageContent recompositions across 12 drag frames in $mode (before=$beforeDrag, afterEntry=$afterPhaseEntry, total=$recompositions)",
+      0,
+      midDragRecompositions
+    )
+  }
+
+  @Test fun stackedPageTurn_simulation_zeroMidTurnSlotRecompositions() =
+    assertZeroMidTurnSlotRecompositions(PageTurnMode.SIMULATION)
+
+  @Test fun stackedPageTurn_cover_zeroMidTurnSlotRecompositions() =
+    assertZeroMidTurnSlotRecompositions(PageTurnMode.COVER)
+
+  @Test fun stackedPageTurn_fade_zeroMidTurnSlotRecompositions() =
+    assertZeroMidTurnSlotRecompositions(PageTurnMode.FADE)
 }

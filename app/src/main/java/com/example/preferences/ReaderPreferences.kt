@@ -2,6 +2,9 @@ package com.example.preferences
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -18,9 +21,14 @@ import com.example.ui.theme.PaperLight
 import com.example.ui.theme.PaperLightText
 import com.example.ui.theme.ParchmentEyeCare
 import com.example.ui.theme.ParchmentEyeCareText
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 const val SYSTEM_FONT_ID = "SYSTEM"
 
@@ -60,6 +68,12 @@ enum class TapZonePreset(val label: String, val description: String) {
   STANDARD("标准翻页", "左区上一页 · 中区菜单 · 右区下一页"),
   LEFT_HAND_NEXT("单手双侧下页", "左右两侧均翻下一页 · 适合单手握持"),
   SWAPPED("左右互换", "左区下一页 · 中区菜单 · 右区上一页")
+}
+
+enum class CharacterShortcutMode(val label: String, val description: String) {
+  OFF("关闭字符快捷键", "仅保留方向键与翻页键，避免语音输入误触"),
+  MODIFIER_REQUIRED("需配合组合键", "按 Ctrl 或 Alt + 快捷键触发（推荐）"),
+  SINGLE_KEY("单键快捷触发", "直接按 M / P / H 与漫画缩放键触发")
 }
 
 data class PrivacyLockConfig(
@@ -135,6 +149,7 @@ data class ReaderSettings(
   val sliderMaxOverrides: Map<String, Float> = emptyMap(),
   val volumeKeyPagingEnabled: Boolean = true,
   val tapToTurnPageEnabled: Boolean = true,
+  val characterShortcutMode: CharacterShortcutMode = CharacterShortcutMode.MODIFIER_REQUIRED,
   val paragraphIndentEnabled: Boolean = true,
   val paragraphIndentChars: Int = 2,
   val paragraphSpacingDp: Float = 8f,
@@ -215,27 +230,30 @@ data class ReaderSettings(
 }
 
 object CustomFontLoader {
-  private val baseTypefaceCache = mutableMapOf<String, android.graphics.Typeface>()
-  private val weightedFamilyCache = mutableMapOf<String, FontFamily>()
+  private val baseTypefaceCache = ConcurrentHashMap<String, android.graphics.Typeface>()
+  private val weightedFamilyCache = ConcurrentHashMap<String, FontFamily>()
+  private val inFlightLoads = ConcurrentHashMap<String, CompletableDeferred<android.graphics.Typeface?>>()
 
-  private fun loadBaseTypeface(filePath: String): android.graphics.Typeface? {
-    baseTypefaceCache[filePath]?.let { return it }
-    val file = File(filePath)
-    if (!file.exists()) return null
-    return try {
-      android.graphics.Typeface.createFromFile(file).also {
-        baseTypefaceCache[filePath] = it
-      }
-    } catch (_: Exception) {
+  internal var typefaceFactory: (File) -> android.graphics.Typeface? = { file ->
+    if (!file.exists()) {
       null
+    } else {
+      try {
+        android.graphics.Typeface.createFromFile(file)
+      } catch (_: Exception) {
+        null
+      }
     }
   }
 
-  private fun createWeightedFamily(filePath: String, weight: Int): FontFamily {
+  private fun createWeightedFamilyFromBase(
+    filePath: String,
+    base: android.graphics.Typeface,
+    weight: Int
+  ): FontFamily {
     val clampedWeight = weight.coerceIn(100, 1000)
     val cacheKey = "$filePath#$clampedWeight"
     weightedFamilyCache[cacheKey]?.let { return it }
-    val base = loadBaseTypeface(filePath) ?: return FontFamily.Default
     val weightedTypeface = try {
       if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
         android.graphics.Typeface.create(base, clampedWeight, false)
@@ -246,28 +264,109 @@ object CustomFontLoader {
     } catch (_: Exception) {
       base
     }
-    return FontFamily(weightedTypeface).also {
-      weightedFamilyCache[cacheKey] = it
+    val family = FontFamily(weightedTypeface)
+    return weightedFamilyCache.putIfAbsent(cacheKey, family) ?: family
+  }
+
+  fun putCachedTypeface(filePath: String, typeface: android.graphics.Typeface) {
+    baseTypefaceCache[filePath] = typeface
+  }
+
+  /**
+   * Non-blocking cache lookup that performs zero disk I/O.
+   * Returns [FontFamily.Default] for system fonts or missing entries, the cached [FontFamily] on hit,
+   * or `null` if the font file has not been loaded yet.
+   */
+  fun getCached(fontId: String, customFonts: List<CustomFontEntry>, weight: Int = 400): FontFamily? {
+    if (fontId == SYSTEM_FONT_ID) return FontFamily.Default
+    val entry = customFonts.firstOrNull { it.id == fontId } ?: return FontFamily.Default
+    return getCachedEntry(entry, weight)
+  }
+
+  /**
+   * Non-blocking cache lookup for a specific [CustomFontEntry] that performs zero disk I/O.
+   */
+  fun getCachedEntry(entry: CustomFontEntry, weight: Int = 400): FontFamily? {
+    val clampedWeight = weight.coerceIn(100, 1000)
+    val cacheKey = "${entry.filePath}#$clampedWeight"
+    weightedFamilyCache[cacheKey]?.let { return it }
+    val base = baseTypefaceCache[entry.filePath] ?: return null
+    return createWeightedFamilyFromBase(entry.filePath, base, clampedWeight)
+  }
+
+  private suspend fun loadBaseTypefaceAsync(
+    filePath: String,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+  ): android.graphics.Typeface? {
+    baseTypefaceCache[filePath]?.let { return it }
+
+    val newDeferred = CompletableDeferred<android.graphics.Typeface?>()
+    val existing = inFlightLoads.putIfAbsent(filePath, newDeferred)
+    if (existing != null) {
+      return existing.await()
+    }
+
+    return try {
+      val loaded = withContext(ioDispatcher) {
+        typefaceFactory(File(filePath))
+      }
+      if (loaded != null && inFlightLoads[filePath] === newDeferred) {
+        baseTypefaceCache[filePath] = loaded
+      }
+      newDeferred.complete(loaded)
+      loaded
+    } catch (t: Throwable) {
+      newDeferred.complete(null)
+      null
+    } finally {
+      inFlightLoads.remove(filePath, newDeferred)
     }
   }
 
-  fun resolve(fontId: String, customFonts: List<CustomFontEntry>, weight: Int = 400): FontFamily {
+  suspend fun resolveAsync(
+    fontId: String,
+    customFonts: List<CustomFontEntry>,
+    weight: Int = 400,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+  ): FontFamily {
     if (fontId == SYSTEM_FONT_ID) return FontFamily.Default
     val entry = customFonts.firstOrNull { it.id == fontId } ?: return FontFamily.Default
-    return createWeightedFamily(entry.filePath, weight)
+    return resolveEntryAsync(entry, weight, ioDispatcher)
   }
 
+  suspend fun resolveEntryAsync(
+    entry: CustomFontEntry,
+    weight: Int = 400,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+  ): FontFamily {
+    getCachedEntry(entry, weight)?.let { return it }
+    val base = loadBaseTypefaceAsync(entry.filePath, ioDispatcher) ?: return FontFamily.Default
+    return createWeightedFamilyFromBase(entry.filePath, base, weight)
+  }
+
+  /**
+   * Non-blocking lookup returning the cached [FontFamily] or [FontFamily.Default] without disk I/O.
+   */
+  fun resolve(fontId: String, customFonts: List<CustomFontEntry>, weight: Int = 400): FontFamily {
+    return getCached(fontId, customFonts, weight) ?: FontFamily.Default
+  }
+
+  /**
+   * Non-blocking lookup returning the cached [FontFamily] or [FontFamily.Default] without disk I/O.
+   */
   fun resolveEntry(entry: CustomFontEntry, weight: Int = 400): FontFamily {
-    return createWeightedFamily(entry.filePath, weight)
+    return getCachedEntry(entry, weight) ?: FontFamily.Default
   }
 
   fun evict(filePath: String) {
+    inFlightLoads.remove(filePath)
     baseTypefaceCache.remove(filePath)
     val prefix = "$filePath#"
-    weightedFamilyCache.keys.removeAll { it.startsWith(prefix) }
+    weightedFamilyCache.keys.removeIf { it.startsWith(prefix) }
   }
 
   fun clearAll() {
+    inFlightLoads.clear()
     baseTypefaceCache.clear()
     weightedFamilyCache.clear()
   }
@@ -282,6 +381,47 @@ object CustomFontLoader {
     val isTrueType = (b0 == 0x00 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00)
     return isTrueType || sig == "OTTO" || sig == "true" || sig == "typ1" || sig == "ttcf"
   }
+}
+
+@Composable
+fun rememberResolvedFontFamily(
+  fontId: String,
+  customFonts: List<CustomFontEntry>,
+  weight: Int = 400
+): FontFamily {
+  val entry = if (fontId == SYSTEM_FONT_ID) null else customFonts.firstOrNull { it.id == fontId }
+  val cached = if (entry == null) FontFamily.Default else CustomFontLoader.getCachedEntry(entry, weight)
+  val fontFamily by produceState(
+    initialValue = cached ?: FontFamily.Default,
+    key1 = fontId,
+    key2 = entry?.filePath,
+    key3 = weight
+  ) {
+    if (entry == null) {
+      value = FontFamily.Default
+    } else if (cached != null) {
+      value = cached
+    } else {
+      value = CustomFontLoader.resolveEntryAsync(entry, weight)
+    }
+  }
+  return fontFamily
+}
+
+@Composable
+fun rememberResolvedFontEntry(
+  entry: CustomFontEntry,
+  weight: Int = 400
+): FontFamily {
+  val cached = CustomFontLoader.getCachedEntry(entry, weight)
+  val fontFamily by produceState(
+    initialValue = cached ?: FontFamily.Default,
+    key1 = entry.filePath,
+    key2 = weight
+  ) {
+    value = cached ?: CustomFontLoader.resolveEntryAsync(entry, weight)
+  }
+  return fontFamily
 }
 
 data class UserProfile(
@@ -303,14 +443,18 @@ class PreferencesManager(context: Context) {
   private val prefs: SharedPreferences = context.getSharedPreferences(READER_PREFS_NAME, Context.MODE_PRIVATE)
   private val privacyLockPrefs: SharedPreferences = context.getSharedPreferences(PRIVACY_LOCK_PREFS_NAME, Context.MODE_PRIVATE)
 
-  fun loadSettings(): ReaderSettings {
+  fun loadSettings(validateFiles: Boolean = true): ReaderSettings {
     val appThemeStr = prefs.getString("app_theme_mode", AppThemeMode.SYSTEM.name) ?: AppThemeMode.SYSTEM.name
     val appUiStyleStr = prefs.getString("app_ui_style", AppUiStyle.APPLE_LIQUID_GLASS.name) ?: AppUiStyle.APPLE_LIQUID_GLASS.name
     val themeStr = prefs.getString("reader_theme", ReaderTheme.PARCHMENT.name) ?: ReaderTheme.PARCHMENT.name
     val pageTurnStr = prefs.getString("page_turn_mode", PageTurnMode.SIMULATION.name) ?: PageTurnMode.SIMULATION.name
     val rulesJson = prefs.getString("speaker_color_rules", null)
-    val customFonts = decodeCustomFonts(prefs.getString("custom_fonts_json", null))
-      .filter { File(it.filePath).exists() }
+    val decodedCustomFonts = decodeCustomFonts(prefs.getString("custom_fonts_json", null))
+    val customFonts = if (validateFiles) {
+      decodedCustomFonts.filter { File(it.filePath).exists() }
+    } else {
+      decodedCustomFonts
+    }
     val savedFontId = prefs.getString("selected_font_id", SYSTEM_FONT_ID) ?: SYSTEM_FONT_ID
     val validFontId = if (savedFontId == SYSTEM_FONT_ID || customFonts.any { it.id == savedFontId }) {
       savedFontId
@@ -340,6 +484,14 @@ class PreferencesManager(context: Context) {
       sliderMaxOverrides = decodeSliderMaxOverrides(prefs.getString("slider_max_overrides_json", null)),
       volumeKeyPagingEnabled = prefs.getBoolean("volume_paging", true),
       tapToTurnPageEnabled = prefs.getBoolean("tap_paging", true),
+      characterShortcutMode = try {
+        CharacterShortcutMode.valueOf(
+          prefs.getString("character_shortcut_mode", CharacterShortcutMode.MODIFIER_REQUIRED.name)
+            ?: CharacterShortcutMode.MODIFIER_REQUIRED.name
+        )
+      } catch (_: Exception) {
+        CharacterShortcutMode.MODIFIER_REQUIRED
+      },
       paragraphIndentEnabled = prefs.getBoolean("paragraph_indent_enabled", true),
       paragraphIndentChars = prefs.getInt("paragraph_indent_chars", 2).coerceIn(0, 12),
       paragraphSpacingDp = prefs.getFloat("paragraph_spacing_dp", 8f).coerceIn(0f, 48f),
@@ -403,6 +555,7 @@ class PreferencesManager(context: Context) {
       .putString("slider_max_overrides_json", encodeSliderMaxOverrides(settings.sliderMaxOverrides))
       .putBoolean("volume_paging", settings.volumeKeyPagingEnabled)
       .putBoolean("tap_paging", settings.tapToTurnPageEnabled)
+      .putString("character_shortcut_mode", settings.characterShortcutMode.name)
       .putBoolean("paragraph_indent_enabled", settings.paragraphIndentEnabled)
       .putInt("paragraph_indent_chars", settings.paragraphIndentChars.coerceIn(0, 12))
       .putFloat("paragraph_spacing_dp", settings.paragraphSpacingDp.coerceIn(0f, 48f))
