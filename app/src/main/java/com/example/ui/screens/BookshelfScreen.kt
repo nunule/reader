@@ -102,6 +102,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BookEntity
+import com.example.data.BookSummary
 import com.example.ui.components.BatchMoveGroupDialog
 import com.example.ui.components.BookCoverView
 import com.example.ui.components.EditBookMetadataDialog
@@ -120,7 +121,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-private fun computeBookProgress(book: BookEntity, totalChapters: Int): Float {
+private fun computeBookProgress(book: BookSummary, totalChapters: Int): Float {
   if (totalChapters <= 0) return 0f
   if (book.currentChapterIndex == 0 && book.currentScrollOffset == 0) return 0f
   return ((book.currentChapterIndex + 1).toFloat() / totalChapters.toFloat()).coerceIn(0f, 1f)
@@ -447,6 +448,7 @@ fun BookshelfScreen(
           ModernHeroReadingCard(
             book = currentlyReadingBook,
             progress = computeBookProgress(currentlyReadingBook, totalChapters),
+            loadCoverData = viewModel::loadBookCoverData,
             onContinue = { viewModel.openBook(currentlyReadingBook) }
           )
         }
@@ -643,6 +645,7 @@ fun BookshelfScreen(
                       ModernBookGridItem(
                         book = book,
                         progress = prog,
+                        loadCoverData = viewModel::loadBookCoverData,
                         isSelectionMode = isSelectionMode,
                         isSelected = book.id in selectedBookIds,
                         onClick = {
@@ -665,6 +668,7 @@ fun BookshelfScreen(
                     ModernBookGridItem(
                       book = book,
                       progress = prog,
+                      loadCoverData = viewModel::loadBookCoverData,
                       isSelectionMode = isSelectionMode,
                       isSelected = book.id in selectedBookIds,
                       onClick = {
@@ -707,6 +711,7 @@ fun BookshelfScreen(
                       ModernBookListItem(
                         book = book,
                         progress = prog,
+                        loadCoverData = viewModel::loadBookCoverData,
                         isSelectionMode = isSelectionMode,
                         isSelected = book.id in selectedBookIds,
                         onClick = {
@@ -729,6 +734,7 @@ fun BookshelfScreen(
                     ModernBookListItem(
                       book = book,
                       progress = prog,
+                      loadCoverData = viewModel::loadBookCoverData,
                       isSelectionMode = isSelectionMode,
                       isSelected = book.id in selectedBookIds,
                       onClick = {
@@ -897,8 +903,9 @@ fun BookshelfScreen(
 
 @Composable
 fun ModernHeroReadingCard(
-  book: BookEntity,
+  book: BookSummary,
   progress: Float,
+  loadCoverData: suspend (Long) -> ByteArray?,
   onContinue: () -> Unit
 ) {
   val pixelStyle = isPixelStyle
@@ -927,6 +934,7 @@ fun ModernHeroReadingCard(
     ) {
       BookCoverView(
         book = book,
+        loadCoverData = loadCoverData,
         width = 74.dp,
         height = 108.dp
       )
@@ -1027,8 +1035,9 @@ fun ModernHeroReadingCard(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ModernBookGridItem(
-  book: BookEntity,
+  book: BookSummary,
   progress: Float,
+  loadCoverData: suspend (Long) -> ByteArray?,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
   onClick: () -> Unit,
@@ -1053,6 +1062,7 @@ fun ModernBookGridItem(
     Box(modifier = Modifier.width(108.dp).height(156.dp)) {
       BookCoverView(
         book = book,
+        loadCoverData = loadCoverData,
         width = 108.dp,
         height = 156.dp
       )
@@ -1236,8 +1246,9 @@ fun ModernBookGridItem(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ModernBookListItem(
-  book: BookEntity,
+  book: BookSummary,
   progress: Float,
+  loadCoverData: suspend (Long) -> ByteArray?,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
   onClick: () -> Unit,
@@ -1288,6 +1299,7 @@ fun ModernBookListItem(
       Box {
         BookCoverView(
           book = book,
+          loadCoverData = loadCoverData,
           width = 60.dp,
           height = 88.dp
         )

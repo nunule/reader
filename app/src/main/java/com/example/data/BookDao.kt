@@ -18,6 +18,21 @@ interface BookDao {
   @Query("SELECT * FROM books ORDER BY lastReadAt DESC")
   fun getAllBooks(): Flow<List<BookEntity>>
 
+  @Query(
+    """
+    SELECT id, title, author, format, coverColorHex, coverPattern,
+           totalCharacters, currentChapterIndex, currentScrollOffset,
+           createdAt, lastReadAt, category, isFavorite, isPinned,
+           (coverImageData IS NOT NULL AND length(coverImageData) > 0) AS hasCoverImage
+    FROM books
+    ORDER BY lastReadAt DESC
+    """
+  )
+  fun getAllBookSummaries(): Flow<List<BookSummary>>
+
+  @Query("SELECT coverImageData FROM books WHERE id = :bookId")
+  suspend fun getBookCoverData(bookId: Long): ByteArray?
+
   @Query("SELECT * FROM books WHERE id = :id")
   suspend fun getBookById(id: Long): BookEntity?
 
@@ -145,6 +160,12 @@ interface BookDao {
 
   @Query("UPDATE books SET category = :newCategory WHERE category = :oldCategory")
   suspend fun renameBookCategory(oldCategory: String, newCategory: String)
+
+  @Query("UPDATE books SET title = :title, author = :author, category = :category WHERE id = :bookId")
+  suspend fun updateBookMetadata(bookId: Long, title: String, author: String, category: String)
+
+  @Query("UPDATE books SET isFavorite = :isFavorite WHERE id = :bookId")
+  suspend fun updateBookFavorite(bookId: Long, isFavorite: Boolean)
 
   @Query("DELETE FROM books WHERE id IN (:bookIds)")
   suspend fun deleteBooksByIds(bookIds: List<Long>)

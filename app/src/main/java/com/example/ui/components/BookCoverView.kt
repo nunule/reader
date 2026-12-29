@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -17,6 +16,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,7 +27,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -34,7 +36,47 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BookEntity
+import com.example.data.BookSummary
 import com.example.ui.theme.PlusJakartaSansFontFamily
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+@Composable
+fun BookCoverView(
+  book: BookSummary,
+  loadCoverData: suspend (Long) -> ByteArray?,
+  modifier: Modifier = Modifier,
+  width: Dp = 105.dp,
+  height: Dp = 152.dp
+) {
+  val cacheVersion by BookCoverCache.invalidationVersion.collectAsState()
+  val coverBitmap by produceState<ImageBitmap?>(
+    initialValue = if (book.hasCoverImage) BookCoverCache.get(book.id) else null,
+    key1 = book.id,
+    key2 = book.hasCoverImage,
+    key3 = cacheVersion
+  ) {
+    if (!book.hasCoverImage) {
+      value = null
+      return@produceState
+    }
+    value = BookCoverCache.get(book.id) ?: BookCoverCache.getOrLoad(book.id) {
+      loadCoverData(book.id)
+    }
+  }
+
+  BookCoverContent(
+    title = book.title,
+    author = book.author,
+    format = book.format,
+    coverColorHex = book.coverColorHex,
+    coverPattern = book.coverPattern,
+    coverBitmap = coverBitmap,
+    modifier = modifier,
+    width = width,
+    height = height
+  )
+}
 
 @Composable
 fun BookCoverView(
@@ -43,19 +85,48 @@ fun BookCoverView(
   width: Dp = 105.dp,
   height: Dp = 152.dp
 ) {
-  val coverBitmap = remember(book.coverImageData) {
-    book.coverImageData?.let {
-      try {
-        BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap()
-      } catch (_: Exception) {
-        null
+  val coverBytes = book.coverImageData
+  val coverBitmap by produceState<ImageBitmap?>(
+    initialValue = null,
+    key1 = coverBytes
+  ) {
+    value = if (coverBytes == null || coverBytes.isEmpty()) {
+      null
+    } else {
+      withContext(Dispatchers.IO) {
+        BookCoverCache.decodeBytesSafely(coverBytes)
       }
     }
   }
 
+  BookCoverContent(
+    title = book.title,
+    author = book.author,
+    format = book.format,
+    coverColorHex = book.coverColorHex,
+    coverPattern = book.coverPattern,
+    coverBitmap = coverBitmap,
+    modifier = modifier,
+    width = width,
+    height = height
+  )
+}
+
+@Composable
+private fun BookCoverContent(
+  title: String,
+  author: String,
+  format: String,
+  coverColorHex: String,
+  coverPattern: String,
+  coverBitmap: ImageBitmap?,
+  modifier: Modifier = Modifier,
+  width: Dp = 105.dp,
+  height: Dp = 152.dp
+) {
   // Curated Nordic / Architectural matte editorial tones (no garish saturated gradients)
-  val editorialPalette = remember(book.coverColorHex) {
-    when (book.coverColorHex.uppercase()) {
+  val editorialPalette = remember(coverColorHex) {
+    when (coverColorHex.uppercase()) {
       "#C85A32", "#FF5A36", "#D35400", "#F59E0B" -> Color(0xFF7D5348) to Color(0xFF4B3029)
       "#4F46E5", "#2C3E50", "#34495E", "#1E293B" -> Color(0xFF2B313B) to Color(0xFF16191F)
       "#1E824C", "#16A085", "#10B981" -> Color(0xFF3E514A) to Color(0xFF23302B)
@@ -63,7 +134,7 @@ fun BookCoverView(
       "#0EA5E9" -> Color(0xFF394C5E) to Color(0xFF1F2B38)
       else -> {
         try {
-          val parsed = Color(android.graphics.Color.parseColor(book.coverColorHex))
+          val parsed = Color(android.graphics.Color.parseColor(coverColorHex))
           // Soften arbitrary custom hex slightly into refined editorial depth
           val darkened = Color(
             red = (parsed.red * 0.62f).coerceIn(0f, 1f),
@@ -102,7 +173,7 @@ fun BookCoverView(
     if (coverBitmap != null) {
       Image(
         bitmap = coverBitmap,
-        contentDescription = book.title,
+        contentDescription = title,
         modifier = Modifier.fillMaxSize(),
         contentScale = ContentScale.Crop
       )
@@ -128,7 +199,7 @@ fun BookCoverView(
         val w = size.width
         val h = size.height
 
-        when (book.coverPattern) {
+        when (coverPattern) {
           "CLASSIC" -> {
             drawRect(
               color = Color.White.copy(alpha = 0.18f),
@@ -205,11 +276,11 @@ fun BookCoverView(
         verticalArrangement = Arrangement.SpaceBetween,
         horizontalAlignment = Alignment.Start
       ) {
-        val formatLabel = when (book.format.uppercase()) {
+        val formatLabel = when (format.uppercase()) {
           "PDF_COMIC" -> "PDF 漫画"
           "EPUB_COMIC" -> "EPUB 漫画"
           "CBZ_COMIC" -> "CBZ 漫画"
-          else -> book.format.uppercase()
+          else -> format.uppercase()
         }
         Text(
           text = formatLabel,
@@ -222,11 +293,11 @@ fun BookCoverView(
 
         Column(modifier = Modifier.fillMaxWidth()) {
           Text(
-            text = book.title,
+            text = title,
             color = Color.White.copy(alpha = 0.96f),
             fontSize = if (isCompact) 10.sp else 13.5.sp,
             fontWeight = FontWeight.SemiBold,
-            fontFamily = if (book.title.any { it.code > 127 }) FontFamily.Serif else PlusJakartaSansFontFamily,
+            fontFamily = if (title.any { it.code > 127 }) FontFamily.Serif else PlusJakartaSansFontFamily,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
             lineHeight = if (isCompact) 13.sp else 18.sp
@@ -241,7 +312,7 @@ fun BookCoverView(
         }
 
         Text(
-          text = book.author,
+          text = author,
           color = Color.White.copy(alpha = 0.72f),
           fontSize = if (isCompact) 7.5.sp else 9.5.sp,
           fontFamily = PlusJakartaSansFontFamily,
