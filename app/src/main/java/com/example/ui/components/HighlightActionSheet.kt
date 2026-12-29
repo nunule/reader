@@ -284,38 +284,27 @@ fun HighlightActionSheetContent(
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically
     ) {
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        HIGHLIGHT_COLOR_PALETTE.forEachIndexed { idx, (hex, label) ->
-          val swatch = ReaderSettings.parseColorSafe(hex)
-          val selected = selectedColorHex.equals(hex, ignoreCase = true)
-          Box(
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .size(32.dp)
-              .clip(CircleShape)
-              .background(swatch)
-              .then(
-                if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                else Modifier.border(0.5.dp, hairline, CircleShape)
-              )
-              .clickable { selectedColorHex = hex }
-              .testTag("highlight_color_$idx"),
-            contentAlignment = Alignment.Center
-          ) {
-            if (selected) {
-              Icon(
-                Icons.Default.Check,
-                contentDescription = label,
-                tint = Color(0xFF1F2937),
-                modifier = Modifier.size(15.dp)
-              )
-            }
-          }
+      val highlightColorOptions = remember(HIGHLIGHT_COLOR_PALETTE) {
+        HIGHLIGHT_COLOR_PALETTE.mapIndexed { idx, (hex, label) ->
+          ColorSwatchOption(
+            value = hex,
+            label = label,
+            color = ReaderSettings.parseColorSafe(hex),
+            testTag = "highlight_color_$idx"
+          )
         }
       }
+      AccessibleColorSwatchRow(
+        options = highlightColorOptions,
+        selectedValue = selectedColorHex,
+        onSelect = { selectedColorHex = it },
+        swatchSize = 32.dp,
+        spacing = 8.dp,
+        unselectedBorderColor = hairline,
+        checkmarkTint = Color(0xFF1F2937),
+        checkmarkSize = 15.dp,
+        modifier = Modifier.weight(1f, fill = false)
+      )
 
       OutlinedButton(
         onClick = {

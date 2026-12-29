@@ -708,9 +708,11 @@ fun ComicReaderView(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.width(62.dp)
               )
-              Slider(
+              AccessibleSlider(
                 value = sliderValue,
                 onValueChange = { sliderValue = it },
+                contentDescription = "漫画页码",
+                stateDescription = "第 ${sliderValue.roundToInt() + 1} 页，共 ${comicPages.size} 页",
                 onValueChangeFinished = {
                   val targetIdx = sliderValue.roundToInt().coerceIn(0, comicPages.lastIndex)
                   val item = comicPages[targetIdx]
