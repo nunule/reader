@@ -10,6 +10,7 @@ import com.example.backup.BackupManager
 import com.example.backup.BackupPreview
 import com.example.backup.RestoreMode
 import com.example.data.AppDatabase
+import com.example.data.BookDao
 import com.example.data.BookEntity
 import com.example.data.BookmarkEntity
 import com.example.data.ChapterEntity
@@ -35,6 +36,7 @@ import com.example.preferences.UserProfile
 import com.example.reader.engine.ChapterContentEngine
 import com.example.reader.engine.ChineseScriptConverter
 import com.example.ui.components.EpubImageCache
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -132,10 +134,23 @@ object ShelfGroupKeys {
   const val UNGROUPED = "未分组"
 }
 
-class ReaderViewModel(application: Application) : AndroidViewModel(application) {
-  private val db = AppDatabase.getDatabase(application)
-  private val bookDao = db.bookDao()
+class ReaderViewModel internal constructor(
+  application: Application,
+  private val db: AppDatabase,
+  private val bookDao: BookDao = db.bookDao(),
+  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val progressDebounceMs: Long = SCROLL_PROGRESS_DEBOUNCE_MS
+) : AndroidViewModel(application) {
+  constructor(application: Application) : this(
+    application = application,
+    db = AppDatabase.getDatabase(application)
+  )
+
   private val prefsManager = PreferencesManager(application)
+
+  companion object {
+    internal const val SCROLL_PROGRESS_DEBOUNCE_MS = 500L
+  }
 
   // Navigation & Screen State
   private val _currentTab = MutableStateFlow(NavigationTab.BOOKSHELF)
@@ -334,8 +349,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
   private var lastScrollRatioByChapter = mutableMapOf<Int, Float>()
   private var isTimerPaused: Boolean = false
   private var lastSavedScrollOffset: Int = -1
+  private var pendingScrollOffset: Int? = null
+  private var saveProgressJob: Job? = null
   private var saveSettingsJob: Job? = null
   private var saveProfileJob: Job? = null
+
+  internal val currentSessionScrolledChars: Int
+    get() = sessionScrolledChars
 
   init {
     viewModelScope.launch {
@@ -583,6 +603,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
   // --- Book Opening & Reading Engine ---
 
   fun openBook(book: BookEntity) {
+    saveProgressJob?.cancel()
+    saveProgressJob = null
+    pendingScrollOffset = null
     chaptersJob?.cancel()
     bookmarksJob?.cancel()
     highlightsJob?.cancel()
@@ -651,7 +674,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     startReadingTimer()
   }
 
-  fun closeReader(currentScrollOffset: Int = lastSavedScrollOffset.coerceAtLeast(0)) {
+  fun closeReader(currentScrollOffset: Int = (pendingScrollOffset ?: lastSavedScrollOffset).coerceAtLeast(0)) {
     flushPendingPreferences()
     saveReadingProgress(currentScrollOffset, force = true)
     stopReadingTimer(flush = true)
@@ -674,7 +697,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     val chapter = _activeChapter.value ?: return
     val safeOffset = scrollOffset.coerceAtLeast(0)
 
-    // Track scroll-based character reading delta
+    // Track scroll-based character reading delta synchronously so reading statistics stay exact
     if (maxScroll > 0 && chapter.characterCount > 0) {
       val currentRatio = (safeOffset.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
       val prevRatio = lastScrollRatioByChapter[chapter.chapterIndex] ?: currentRatio
@@ -685,18 +708,45 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
       lastScrollRatioByChapter[chapter.chapterIndex] = max(prevRatio, currentRatio)
     }
 
-    if (!force && kotlin.math.abs(safeOffset - lastSavedScrollOffset) < 60) return
-    lastSavedScrollOffset = safeOffset
+    if (force) {
+      saveProgressJob?.cancel()
+      saveProgressJob = null
+      pendingScrollOffset = null
+      commitScrollProgress(book, chapter.chapterIndex, safeOffset)
+      return
+    }
 
+    if (kotlin.math.abs(safeOffset - lastSavedScrollOffset) < 60 && pendingScrollOffset == null) return
+    pendingScrollOffset = safeOffset
+
+    val targetBookId = book.id
+    val targetChapterIndex = chapter.chapterIndex
+    saveProgressJob?.cancel()
+    saveProgressJob = viewModelScope.launch {
+      delay(progressDebounceMs)
+      val offsetToSave = pendingScrollOffset ?: return@launch
+      pendingScrollOffset = null
+      saveProgressJob = null
+      val currentBook = _activeBook.value
+      val currentChapter = _activeChapter.value
+      if (currentBook == null || currentBook.id != targetBookId || currentChapter?.chapterIndex != targetChapterIndex) {
+        return@launch
+      }
+      commitScrollProgress(currentBook, targetChapterIndex, offsetToSave)
+    }
+  }
+
+  private fun commitScrollProgress(book: BookEntity, chapterIndex: Int, safeOffset: Int) {
+    lastSavedScrollOffset = safeOffset
     val now = System.currentTimeMillis()
     val updated = book.copy(
-      currentChapterIndex = chapter.chapterIndex,
+      currentChapterIndex = chapterIndex,
       currentScrollOffset = safeOffset,
       lastReadAt = now
     )
     _activeBook.value = updated
-    viewModelScope.launch(Dispatchers.IO) {
-      bookDao.updateProgress(book.id, chapter.chapterIndex, safeOffset, now)
+    viewModelScope.launch(ioDispatcher) {
+      bookDao.updateProgress(book.id, chapterIndex, safeOffset, now)
     }
   }
 
@@ -760,6 +810,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
   fun jumpToChapter(index: Int, targetOffset: Int = 0, scrollToEnd: Boolean = false) {
     val chapters = _activeBookChapters.value
     if (index in chapters.indices) {
+      saveProgressJob?.cancel()
+      saveProgressJob = null
+      pendingScrollOffset = null
       val chapter = chapters[index]
       _activeChapter.value = chapter
       lastSavedScrollOffset = targetOffset.coerceAtLeast(0)
@@ -776,7 +829,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         lastReadAt = now
       )
       _activeBook.value = updated
-      viewModelScope.launch(Dispatchers.IO) {
+      viewModelScope.launch(ioDispatcher) {
         bookDao.updateProgress(book.id, index, targetOffset.coerceAtLeast(0), now)
       }
     }
@@ -1635,6 +1688,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
   override fun onCleared() {
     super.onCleared()
+    saveProgressJob?.cancel()
+    saveProgressJob = null
+    pendingScrollOffset = null
     flushPendingPreferences()
     chaptersJob?.cancel()
     bookmarksJob?.cancel()

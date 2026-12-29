@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -48,6 +49,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -113,6 +115,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -145,6 +148,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -188,6 +192,7 @@ import com.example.ui.components.resolveTapZoneAction
 import com.example.ui.theme.BrandCoral
 import com.example.viewmodel.PageTurnEvent
 import com.example.viewmodel.ReaderViewModel
+import com.example.viewmodel.ScrollRestoreRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -212,12 +217,142 @@ private data class HighlightEditorTarget(
   val existing: HighlightEntity? = null
 )
 
+internal data class ScrollMetrics(
+  val offsetPx: Int,
+  val maxScrollPx: Int,
+  val ratio: Float,
+  val hasItems: Boolean
+)
+
+internal fun computeScrollMetrics(lazyListState: LazyListState): ScrollMetrics {
+  val layoutInfo = lazyListState.layoutInfo
+  val totalItems = layoutInfo.totalItemsCount
+  val visibleItems = layoutInfo.visibleItemsInfo
+  if (totalItems == 0 || visibleItems.isEmpty()) {
+    return ScrollMetrics(offsetPx = 0, maxScrollPx = 0, ratio = 0f, hasItems = false)
+  }
+  val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+  val avgItemSize = (visibleItems.sumOf { it.size }.toFloat() / visibleItems.size.toFloat()).coerceAtLeast(1f)
+  val estimatedTotalHeight = (avgItemSize * totalItems).toInt()
+  val estimatedMaxScroll = (estimatedTotalHeight - viewportHeight).coerceAtLeast(0)
+
+  val canBackward = lazyListState.canScrollBackward
+  val canForward = lazyListState.canScrollForward
+
+  val offsetPx = when {
+    !canBackward && !canForward -> 0
+    !canForward -> estimatedMaxScroll
+    !canBackward -> 0
+    else -> {
+      val raw = (lazyListState.firstVisibleItemIndex * avgItemSize + lazyListState.firstVisibleItemScrollOffset).toInt()
+      raw.coerceIn(0, estimatedMaxScroll.coerceAtLeast(0))
+    }
+  }
+  val ratio = when {
+    !canForward -> 1f
+    !canBackward -> 0f
+    estimatedMaxScroll > 0 -> (offsetPx.toFloat() / estimatedMaxScroll.toFloat()).coerceIn(0f, 1f)
+    else -> 1f
+  }
+  return ScrollMetrics(
+    offsetPx = offsetPx,
+    maxScrollPx = estimatedMaxScroll,
+    ratio = ratio,
+    hasItems = true
+  )
+}
+
+internal fun computeBookProgressPercent(
+  lazyListState: LazyListState,
+  currentChapterIndex: Int,
+  totalChapters: Int
+): Int {
+  if (totalChapters <= 0) return 0
+  val metrics = computeScrollMetrics(lazyListState)
+  val chapterRatio = if (metrics.hasItems) metrics.ratio else 1f
+  return (((currentChapterIndex + chapterRatio) / totalChapters.toFloat()) * 100f).toInt().coerceIn(0, 100)
+}
+
+internal suspend fun restoreLazyListScrollPosition(
+  lazyListState: LazyListState,
+  request: ScrollRestoreRequest
+) {
+  val totalItems = lazyListState.layoutInfo.totalItemsCount
+  if (totalItems <= 0) return
+  when {
+    request.toEnd -> {
+      val lastIndex = (totalItems - 1).coerceAtLeast(0)
+      lazyListState.scrollToItem(lastIndex)
+      if (lazyListState.canScrollForward) {
+        val lastVisible = lazyListState.layoutInfo.visibleItemsInfo.lastOrNull()
+        if (lastVisible != null && lastVisible.size > 0) {
+          lazyListState.scrollBy(lastVisible.size.toFloat())
+        }
+      }
+    }
+    request.offset <= 0 -> {
+      lazyListState.scrollToItem(0, 0)
+    }
+    else -> {
+      val visibleItems = lazyListState.layoutInfo.visibleItemsInfo
+      val avgItemSize = if (visibleItems.isNotEmpty()) {
+        (visibleItems.sumOf { it.size }.toFloat() / visibleItems.size.toFloat()).coerceAtLeast(1f)
+      } else {
+        100f
+      }
+      val targetIndex = (request.offset / avgItemSize).toInt().coerceIn(0, (totalItems - 1).coerceAtLeast(0))
+      val remainderOffset = (request.offset - (targetIndex * avgItemSize).toInt()).coerceAtLeast(0)
+      lazyListState.scrollToItem(targetIndex, remainderOffset)
+    }
+  }
+}
+
+@Composable
+internal fun ScrollReaderStatusBar(
+  lazyListState: LazyListState,
+  currentChapterIndex: Int,
+  totalChapters: Int,
+  chapterTitle: String,
+  textColor: Color,
+  horizontalPadding: Dp,
+  showTime: Boolean,
+  showBattery: Boolean,
+  showPage: Boolean,
+  showProgress: Boolean,
+  modifier: Modifier = Modifier,
+  onProgressRecomposed: ((Int) -> Unit)? = null
+) {
+  val bookProgressPercent by remember(lazyListState, currentChapterIndex, totalChapters) {
+    derivedStateOf {
+      computeBookProgressPercent(
+        lazyListState = lazyListState,
+        currentChapterIndex = currentChapterIndex,
+        totalChapters = totalChapters
+      )
+    }
+  }
+  onProgressRecomposed?.invoke(bookProgressPercent)
+  ReaderStatusBar(
+    chapterTitle = chapterTitle,
+    pageText = "${currentChapterIndex + 1}/$totalChapters",
+    bookProgressPercent = bookProgressPercent,
+    textColor = textColor,
+    horizontalPadding = horizontalPadding,
+    showTime = showTime,
+    showBattery = showBattery,
+    showPage = showPage,
+    showProgress = showProgress,
+    modifier = modifier
+  )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderScreen(
   viewModel: ReaderViewModel,
   book: BookEntity,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  lazyListState: LazyListState = rememberLazyListState()
 ) {
   val chapter by viewModel.activeChapter.collectAsState()
   val chapters by viewModel.activeBookChapters.collectAsState()
@@ -252,7 +387,6 @@ fun ReaderScreen(
     readerRenderSettings = settings
   }
 
-  val scrollState = rememberScrollState()
   val scope = rememberCoroutineScope()
   val snackbarHostState = remember { SnackbarHostState() }
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -264,8 +398,15 @@ fun ReaderScreen(
   var lastPagedCharOffset by remember(chapter?.chapterIndex) { mutableIntStateOf(0) }
   var lastProgressRatio by remember(chapter?.chapterIndex) { mutableFloatStateOf(0f) }
 
-  val currentOffsetValue = if (settings.pageTurnMode == PageTurnMode.SCROLL) scrollState.value else lastPagedCharOffset
-  val latestOffsetValue by rememberUpdatedState(currentOffsetValue)
+  // Deferred offset reader: never read LazyListState during top-level ReaderScreen composition
+  val getCurrentReadingOffset: () -> Int = {
+    if (settings.pageTurnMode == PageTurnMode.SCROLL) {
+      computeScrollMetrics(lazyListState).offsetPx
+    } else {
+      lastPagedCharOffset
+    }
+  }
+  val latestGetCurrentReadingOffset by rememberUpdatedState(getCurrentReadingOffset)
 
   // --- Window-level Brightness (restores system brightness on exit) ---
   DisposableEffect(activity, settings.useSystemBrightness, settings.readerBrightness) {
@@ -340,7 +481,7 @@ fun ReaderScreen(
         showAutoReadMiniBar = false
       }
       showControls -> showControls = false
-      else -> viewModel.closeReader(currentOffsetValue)
+      else -> viewModel.closeReader(getCurrentReadingOffset())
     }
   }
 
@@ -350,7 +491,7 @@ fun ReaderScreen(
       when (event) {
         Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
           if (isAutoReading) isAutoReadPaused = true
-          viewModel.pauseAndFlushTimer(latestOffsetValue)
+          viewModel.pauseAndFlushTimer(latestGetCurrentReadingOffset())
         }
         Lifecycle.Event.ON_RESUME -> {
           viewModel.resumeTimer()
@@ -496,7 +637,7 @@ fun ReaderScreen(
       while (isAutoReading && !isAutoReadPaused) {
         delay(16L)
         val pxPerFrame = (settings.autoScrollSpeed * 0.45f * density.density).coerceIn(0.4f, 18f)
-        if (scrollState.value >= scrollState.maxValue && scrollState.maxValue > 0) {
+        if (lazyListState.layoutInfo.visibleItemsInfo.isNotEmpty() && !lazyListState.canScrollForward) {
           val curIdx = chapter?.chapterIndex ?: 0
           if (curIdx < chapters.size - 1) {
             viewModel.nextChapter()
@@ -507,7 +648,7 @@ fun ReaderScreen(
             break
           }
         } else {
-          scrollState.scrollBy(pxPerFrame)
+          lazyListState.scrollBy(pxPerFrame)
         }
       }
     } else {
@@ -528,18 +669,13 @@ fun ReaderScreen(
   }
 
   // Restore saved scroll position (only in SCROLL mode)
-  LaunchedEffect(scrollRestore, chapter?.chapterIndex, renderedContent, settings.pageTurnMode) {
+  LaunchedEffect(scrollRestore, chapter?.chapterIndex, styledBlocks, settings.pageTurnMode) {
     if (settings.pageTurnMode != PageTurnMode.SCROLL) return@LaunchedEffect
     val req = scrollRestore ?: return@LaunchedEffect
     if (chapter?.chapterIndex == req.chapterIndex) {
       withFrameNanos {}
       withFrameNanos {}
-      val target = if (req.toEnd) {
-        scrollState.maxValue
-      } else {
-        req.offset.coerceIn(0, scrollState.maxValue.coerceAtLeast(0))
-      }
-      scrollState.scrollTo(target)
+      restoreLazyListScrollPosition(lazyListState, req)
       viewModel.consumeScrollRestore()
     }
   }
@@ -549,9 +685,10 @@ fun ReaderScreen(
     if (settings.pageTurnMode == PageTurnMode.SCROLL && scrollRestore == null && lastProgressRatio > 0f) {
       withFrameNanos {}
       withFrameNanos {}
-      val maxVal = scrollState.maxValue
-      if (maxVal > 0) {
-        scrollState.scrollTo((lastProgressRatio * maxVal).toInt().coerceIn(0, maxVal))
+      val totalItems = lazyListState.layoutInfo.totalItemsCount
+      if (totalItems > 0) {
+        val targetIndex = (lastProgressRatio.coerceIn(0f, 1f) * (totalItems - 1)).toInt().coerceIn(0, totalItems - 1)
+        lazyListState.scrollToItem(targetIndex, 0)
       }
     }
   }
@@ -559,15 +696,14 @@ fun ReaderScreen(
   // Persist reading progress & track scroll-based chars read (SCROLL mode)
   LaunchedEffect(chapter?.chapterIndex, settings.pageTurnMode) {
     if (settings.pageTurnMode != PageTurnMode.SCROLL) return@LaunchedEffect
-    snapshotFlow { scrollState.value }
+    snapshotFlow { computeScrollMetrics(lazyListState) }
       .distinctUntilChanged()
-      .collect { offset ->
-        val maxVal = scrollState.maxValue
-        if (maxVal > 0) {
-          lastProgressRatio = (offset.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f)
+      .collect { metrics ->
+        if (metrics.hasItems) {
+          lastProgressRatio = metrics.ratio
         }
-        if (scrollRestore == null) {
-          viewModel.saveReadingProgress(offset, maxScroll = maxVal)
+        if (scrollRestore == null && metrics.hasItems) {
+          viewModel.saveReadingProgress(metrics.offsetPx, maxScroll = metrics.maxScrollPx)
         }
       }
   }
@@ -624,17 +760,17 @@ fun ReaderScreen(
           val step = (viewportHeightPx * 0.82f).coerceAtLeast(300f)
           when (event) {
             PageTurnEvent.NEXT -> {
-              if (scrollState.value >= scrollState.maxValue - 20) {
+              if (!lazyListState.canScrollForward) {
                 viewModel.nextChapter()
               } else {
-                scrollState.animateScrollBy(step)
+                lazyListState.animateScrollBy(step)
               }
             }
             PageTurnEvent.PREV -> {
-              if (scrollState.value <= 20) {
+              if (!lazyListState.canScrollBackward) {
                 viewModel.previousChapter(scrollToEnd = true)
               } else {
-                scrollState.animateScrollBy(-step)
+                lazyListState.animateScrollBy(-step)
               }
             }
           }
@@ -663,20 +799,20 @@ fun ReaderScreen(
               -1 -> {
                 scope.launch {
                   val step = (viewportHeightPx * 0.82f).coerceAtLeast(300f)
-                  if (scrollState.value <= 20) {
+                  if (!lazyListState.canScrollBackward) {
                     viewModel.previousChapter(scrollToEnd = true)
                   } else {
-                    scrollState.animateScrollBy(-step)
+                    lazyListState.animateScrollBy(-step)
                   }
                 }
               }
               1 -> {
                 scope.launch {
                   val step = (viewportHeightPx * 0.82f).coerceAtLeast(300f)
-                  if (scrollState.value >= scrollState.maxValue - 20) {
+                  if (!lazyListState.canScrollForward) {
                     viewModel.nextChapter()
                   } else {
-                    scrollState.animateScrollBy(step)
+                    lazyListState.animateScrollBy(step)
                   }
                 }
               }
@@ -702,10 +838,48 @@ fun ReaderScreen(
           }
         }
 
-        Column(
+        val bodyStyleScroll = remember(
+          readerRenderSettings.fontSize,
+          readerRenderSettings.bodyFontWeight,
+          readerRenderSettings.lineHeight,
+          readerRenderSettings.letterSpacing,
+          readerRenderSettings.activeBodyFontFamily,
+          readerRenderSettings.theme.textColor
+        ) {
+          TextStyle(
+            fontSize = readerRenderSettings.fontSize,
+            fontWeight = readerRenderSettings.bodyFontWeight,
+            lineHeight = readerRenderSettings.lineHeight,
+            letterSpacing = readerRenderSettings.letterSpacing,
+            fontFamily = readerRenderSettings.activeBodyFontFamily,
+            color = readerRenderSettings.theme.textColor
+          )
+        }
+        val titleStyleScroll = remember(
+          readerRenderSettings.fontSizeSp,
+          readerRenderSettings.titleFontWeight,
+          readerRenderSettings.activeTitleFontFamily,
+          readerRenderSettings.theme.textColor
+        ) {
+          TextStyle(
+            fontSize = (readerRenderSettings.fontSizeSp + 6f).sp,
+            fontWeight = readerRenderSettings.titleFontWeight,
+            fontFamily = readerRenderSettings.activeTitleFontFamily,
+            color = readerRenderSettings.theme.textColor
+          )
+        }
+        val maxScrollImageDp = (totalHeight * 0.72f).coerceAtLeast(220.dp)
+
+        LazyColumn(
+          state = lazyListState,
+          contentPadding = PaddingValues(
+            start = readerRenderSettings.marginHorizontal,
+            end = readerRenderSettings.marginHorizontal,
+            top = readerRenderSettings.marginVertical + 12.dp,
+            bottom = readerRenderSettings.marginVertical + 44.dp
+          ),
           modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(scrollState)
             .pointerInput(settings.tapToTurnPageEnabled, settings.tapZonePreset, isAutoReading) {
               detectTapGestures { offset ->
                 val width = size.width.coerceAtLeast(1).toFloat()
@@ -714,37 +888,28 @@ fun ReaderScreen(
             }
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(
-              start = readerRenderSettings.marginHorizontal,
-              end = readerRenderSettings.marginHorizontal,
-              top = readerRenderSettings.marginVertical + 12.dp,
-              bottom = readerRenderSettings.marginVertical + 44.dp
-            )
             .testTag("reader_content_area")
         ) {
-          WavyDialogueText(
-            text = AnnotatedString(displayChapterTitle),
-            style = TextStyle(
-              fontSize = (readerRenderSettings.fontSizeSp + 6f).sp,
-              fontWeight = readerRenderSettings.titleFontWeight,
-              fontFamily = readerRenderSettings.activeTitleFontFamily,
-              color = readerRenderSettings.theme.textColor
-            ),
-            isDarkTheme = readerRenderSettings.theme.isDark,
-            modifier = Modifier.padding(bottom = 18.dp)
-          )
+          item(key = "chapter_title_$activeChapterIndex", contentType = "chapter_title") {
+            WavyDialogueText(
+              text = AnnotatedString(displayChapterTitle),
+              style = titleStyleScroll,
+              isDarkTheme = readerRenderSettings.theme.isDark,
+              modifier = Modifier.padding(bottom = 18.dp)
+            )
+          }
 
-          val bodyStyleScroll = TextStyle(
-            fontSize = readerRenderSettings.fontSize,
-            fontWeight = readerRenderSettings.bodyFontWeight,
-            lineHeight = readerRenderSettings.lineHeight,
-            letterSpacing = readerRenderSettings.letterSpacing,
-            fontFamily = readerRenderSettings.activeBodyFontFamily,
-            color = readerRenderSettings.theme.textColor
-          )
-          val maxScrollImageDp = (totalHeight * 0.72f).coerceAtLeast(220.dp)
-
-          styledBlocks.forEach { block ->
+          itemsIndexed(
+            items = styledBlocks,
+            key = { idx, block -> "${activeChapterIndex}_${idx}_${block.startOffset}" },
+            contentType = { _, block ->
+              when (block) {
+                is StyledReaderBlock.Text -> "text"
+                is StyledReaderBlock.Image -> "image"
+                is StyledReaderBlock.Link -> "link"
+              }
+            }
+          ) { _, block ->
             when (block) {
               is StyledReaderBlock.Text -> {
                 WavyDialogueText(
@@ -792,28 +957,32 @@ fun ReaderScreen(
             }
           }
 
-          Spacer(modifier = Modifier.height(48.dp))
+          item(key = "chapter_nav_footer_$activeChapterIndex", contentType = "chapter_footer") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+              Spacer(modifier = Modifier.height(48.dp))
 
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-          ) {
-            TextButton(
-              onClick = { viewModel.previousChapter(scrollToEnd = false) },
-              enabled = (chapter?.chapterIndex ?: 0) > 0,
-              modifier = Modifier.testTag("reader_prev_chapter_button")
-            ) {
-              Icon(Icons.Default.NavigateBefore, contentDescription = null)
-              Text("上一章")
-            }
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                TextButton(
+                  onClick = { viewModel.previousChapter(scrollToEnd = false) },
+                  enabled = (chapter?.chapterIndex ?: 0) > 0,
+                  modifier = Modifier.testTag("reader_prev_chapter_button")
+                ) {
+                  Icon(Icons.Default.NavigateBefore, contentDescription = null)
+                  Text("上一章")
+                }
 
-            TextButton(
-              onClick = { viewModel.nextChapter() },
-              enabled = (chapter?.chapterIndex ?: 0) < chapters.size - 1,
-              modifier = Modifier.testTag("reader_next_chapter_button")
-            ) {
-              Text("下一章")
-              Icon(Icons.Default.NavigateNext, contentDescription = null)
+                TextButton(
+                  onClick = { viewModel.nextChapter() },
+                  enabled = (chapter?.chapterIndex ?: 0) < chapters.size - 1,
+                  modifier = Modifier.testTag("reader_next_chapter_button")
+                ) {
+                  Text("下一章")
+                  Icon(Icons.Default.NavigateNext, contentDescription = null)
+                }
+              }
             }
           }
         }
@@ -821,14 +990,11 @@ fun ReaderScreen(
 
       if (chapters.isNotEmpty() && !showControls && settings.showBottomStatusBar) {
         val currentIdx = chapter?.chapterIndex ?: 0
-        val chapterRatio = if (scrollState.maxValue > 0) {
-          scrollState.value.toFloat() / scrollState.maxValue.toFloat()
-        } else 1f
-        val bookProgress = (((currentIdx + chapterRatio) / chapters.size) * 100f).toInt().coerceIn(0, 100)
-        ReaderStatusBar(
+        ScrollReaderStatusBar(
+          lazyListState = lazyListState,
+          currentChapterIndex = currentIdx,
+          totalChapters = chapters.size,
           chapterTitle = displayChapterTitle,
-          pageText = "${currentIdx + 1}/${chapters.size}",
-          bookProgressPercent = bookProgress,
           textColor = settings.theme.textColor,
           horizontalPadding = readerRenderSettings.marginHorizontal,
           showTime = settings.showStatusBarTime,
@@ -1116,7 +1282,7 @@ fun ReaderScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           IconButton(
-            onClick = { viewModel.closeReader(currentOffsetValue) },
+            onClick = { viewModel.closeReader(getCurrentReadingOffset()) },
             modifier = Modifier.testTag("reader_back_button")
           ) {
             Icon(
@@ -1209,8 +1375,9 @@ fun ReaderScreen(
               val current = chapter ?: return@IconButton
               val cleanText = ChapterContentEngine.stripImageMarkers(current.content)
               val approxCharIdx = if (settings.pageTurnMode == PageTurnMode.SCROLL) {
-                if (scrollState.maxValue > 0 && cleanText.isNotEmpty()) {
-                  ((scrollState.value.toFloat() / scrollState.maxValue) * (cleanText.length - 1))
+                val metrics = computeScrollMetrics(lazyListState)
+                if (metrics.hasItems && cleanText.isNotEmpty()) {
+                  (metrics.ratio * (cleanText.length - 1))
                     .toInt()
                     .coerceIn(0, (cleanText.length - 1).coerceAtLeast(0))
                 } else 0
@@ -1220,7 +1387,7 @@ fun ReaderScreen(
               val snippet = cleanText.drop(approxCharIdx).take(60)
                 .ifBlank { cleanText.take(60) }
                 .ifBlank { "[插图页]" }
-              viewModel.toggleCurrentChapterBookmark(snippet, currentOffsetValue)
+              viewModel.toggleCurrentChapterBookmark(snippet, getCurrentReadingOffset())
             },
             modifier = Modifier.testTag("add_bookmark_button")
           ) {
