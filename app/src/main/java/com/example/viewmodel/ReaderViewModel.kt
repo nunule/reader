@@ -10,10 +10,12 @@ import com.example.backup.BackupManager
 import com.example.backup.BackupPreview
 import com.example.backup.RestoreMode
 import com.example.data.AppDatabase
+import com.example.data.BookDao
 import com.example.data.BookEntity
 import com.example.data.BookSummary
 import com.example.data.BookmarkEntity
 import com.example.data.ChapterEntity
+import com.example.data.ChapterSummary
 import com.example.data.HighlightEntity
 import com.example.data.ReadingSessionEntity
 import com.example.notifications.ReminderScheduler
@@ -37,9 +39,12 @@ import com.example.reader.engine.ChapterContentEngine
 import com.example.reader.engine.ChineseScriptConverter
 import com.example.ui.components.BookCoverCache
 import com.example.ui.components.EpubImageCache
+import com.example.ui.components.isComicBookFormat
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -134,9 +139,19 @@ object ShelfGroupKeys {
   const val UNGROUPED = "未分组"
 }
 
-class ReaderViewModel(application: Application) : AndroidViewModel(application) {
-  private val db = AppDatabase.getDatabase(application)
-  private val bookDao = db.bookDao()
+class ReaderViewModel internal constructor(
+  application: Application,
+  private val db: AppDatabase,
+  private val bookDao: BookDao = db.bookDao(),
+  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+  seedSampleBooksOnInit: Boolean = true
+) : AndroidViewModel(application) {
+  constructor(application: Application) : this(
+    application = application,
+    db = AppDatabase.getDatabase(application)
+  )
+
   private val prefsManager = PreferencesManager(application)
 
   // Navigation & Screen State
@@ -149,8 +164,23 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
   private val _activeChapter = MutableStateFlow<ChapterEntity?>(null)
   val activeChapter: StateFlow<ChapterEntity?> = _activeChapter.asStateFlow()
 
-  private val _activeBookChapters = MutableStateFlow<List<ChapterEntity>>(emptyList())
-  val activeBookChapters: StateFlow<List<ChapterEntity>> = _activeBookChapters.asStateFlow()
+  private val _previousChapter = MutableStateFlow<ChapterEntity?>(null)
+  val previousChapter: StateFlow<ChapterEntity?> = _previousChapter.asStateFlow()
+
+  private val _nextChapter = MutableStateFlow<ChapterEntity?>(null)
+  val nextChapter: StateFlow<ChapterEntity?> = _nextChapter.asStateFlow()
+
+  // Bounded 3-chapter active window (active - 1, active, active + 1)
+  private val _chapterWindow = MutableStateFlow<Map<Int, ChapterEntity>>(emptyMap())
+  internal val activeChapterWindow: StateFlow<Map<Int, ChapterEntity>> = _chapterWindow.asStateFlow()
+
+  // Lightweight chapter metadata list for TOC, scrubber, status bar, and TOC link enrichment
+  private val _activeBookChapters = MutableStateFlow<List<ChapterSummary>>(emptyList())
+  val activeBookChapters: StateFlow<List<ChapterSummary>> = _activeBookChapters.asStateFlow()
+
+  // Full comic chapter rows loaded ONLY when isComicBookFormat(book.format) is true
+  private val _activeComicChapters = MutableStateFlow<List<ChapterEntity>>(emptyList())
+  val activeComicChapters: StateFlow<List<ChapterEntity>> = _activeComicChapters.asStateFlow()
 
   private val _activeBookmarks = MutableStateFlow<List<BookmarkEntity>>(emptyList())
   val activeBookmarks: StateFlow<List<BookmarkEntity>> = _activeBookmarks.asStateFlow()
@@ -325,6 +355,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
   // Collector jobs cancelled cleanly on open/close to prevent leaks
   private var chaptersJob: Job? = null
+  private var chapterLoadJob: Job? = null
   private var bookmarksJob: Job? = null
   private var highlightsJob: Job? = null
 
@@ -340,12 +371,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
   private var saveProfileJob: Job? = null
 
   init {
-    viewModelScope.launch {
-      val count = bookDao.getBookCount()
-      if (count == 0) {
-        withContext(Dispatchers.IO) {
-          SampleBooks.SAMPLES.forEach { sample ->
-            insertParsedBook(sample)
+    if (seedSampleBooksOnInit) {
+      viewModelScope.launch {
+        val count = withContext(ioDispatcher) { bookDao.getBookCount() }
+        if (count == 0) {
+          withContext(ioDispatcher) {
+            SampleBooks.SAMPLES.forEach { sample ->
+              insertParsedBook(sample)
+            }
           }
         }
       }
@@ -596,15 +629,38 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  private fun applyChapterWindow(activeIndex: Int, chaptersByIndex: Map<Int, ChapterEntity>) {
+    val bounded = linkedMapOf<Int, ChapterEntity>()
+    for (idx in (activeIndex - 1)..(activeIndex + 1)) {
+      chaptersByIndex[idx]?.let { bounded[idx] = it }
+    }
+    _chapterWindow.value = bounded
+    _activeChapter.value = bounded[activeIndex]
+    _previousChapter.value = bounded[activeIndex - 1]
+    _nextChapter.value = bounded[activeIndex + 1]
+  }
+
+  private fun windowRangeFor(targetIndex: Int, totalChapters: Int): IntRange {
+    val maxIdx = (totalChapters - 1).coerceAtLeast(0)
+    val start = (targetIndex - 1).coerceAtLeast(0)
+    val end = (targetIndex + 1).coerceAtMost(maxIdx)
+    return start..end
+  }
+
   fun openBook(book: BookEntity) {
     chaptersJob?.cancel()
+    chapterLoadJob?.cancel()
     bookmarksJob?.cancel()
     highlightsJob?.cancel()
     stopReadingTimer(flush = false)
 
     _activeBook.value = book
     _activeChapter.value = null
+    _previousChapter.value = null
+    _nextChapter.value = null
+    _chapterWindow.value = emptyMap()
     _activeBookChapters.value = emptyList()
+    _activeComicChapters.value = emptyList()
     _activeBookmarks.value = emptyList()
     _activeHighlights.value = emptyList()
     lastSavedScrollOffset = book.currentScrollOffset
@@ -612,9 +668,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     sessionScrolledChars = 0
 
     var initialChapterSet = false
+    val isComic = isComicBookFormat(book.format)
 
     chaptersJob = viewModelScope.launch {
-      withContext(Dispatchers.IO) {
+      withContext(ioDispatcher) {
         val count = bookDao.getChapterCount(book.id)
         if (count == 0) {
           val sample = SampleBooks.SAMPLES.firstOrNull { it.title == book.title }
@@ -633,17 +690,40 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
       }
 
-      bookDao.getChaptersForBook(book.id).collect { chapters ->
-        _activeBookChapters.value = chapters
-        if (chapters.isNotEmpty() && !initialChapterSet) {
+      bookDao.getChapterSummariesForBook(book.id).collect { summaries ->
+        _activeBookChapters.value = summaries
+        if (summaries.isNotEmpty() && !initialChapterSet) {
           initialChapterSet = true
-          val freshBook = withContext(Dispatchers.IO) { bookDao.getBookById(book.id) } ?: book
+          val freshBook = withContext(ioDispatcher) { bookDao.getBookById(book.id) } ?: book
+          if (_activeBook.value?.id != book.id) return@collect
           _activeBook.value = freshBook
-          val idx = freshBook.currentChapterIndex.coerceIn(0, chapters.size - 1)
-          _activeChapter.value = chapters[idx]
+          val idx = freshBook.currentChapterIndex.coerceIn(0, summaries.size - 1)
+          val initialOffset = freshBook.currentScrollOffset.coerceAtLeast(0)
+
+          if (isComic) {
+            val comicChapters = withContext(ioDispatcher) {
+              bookDao.getChaptersForBookOnce(book.id)
+            }
+            ensureActive()
+            if (_activeBook.value?.id != book.id) return@collect
+            _activeComicChapters.value = comicChapters
+            _activeChapter.value = comicChapters.getOrNull(idx)
+            _previousChapter.value = null
+            _nextChapter.value = null
+            _chapterWindow.value = emptyMap()
+          } else {
+            val range = windowRangeFor(idx, summaries.size)
+            val windowChapters = withContext(ioDispatcher) {
+              bookDao.getChaptersInRange(book.id, range.first, range.last)
+            }
+            ensureActive()
+            if (_activeBook.value?.id != book.id) return@collect
+            applyChapterWindow(idx, windowChapters.associateBy { it.chapterIndex })
+          }
+
           _scrollRestoreRequest.value = ScrollRestoreRequest(
             chapterIndex = idx,
-            offset = freshBook.currentScrollOffset.coerceAtLeast(0),
+            offset = initialOffset,
             toEnd = false
           )
         }
@@ -670,15 +750,21 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     saveReadingProgress(currentScrollOffset, force = true)
     stopReadingTimer(flush = true)
     chaptersJob?.cancel()
+    chapterLoadJob?.cancel()
     bookmarksJob?.cancel()
     highlightsJob?.cancel()
     chaptersJob = null
+    chapterLoadJob = null
     bookmarksJob = null
     highlightsJob = null
     _scrollRestoreRequest.value = null
     _activeBook.value = null
     _activeChapter.value = null
+    _previousChapter.value = null
+    _nextChapter.value = null
+    _chapterWindow.value = emptyMap()
     _activeBookChapters.value = emptyList()
+    _activeComicChapters.value = emptyList()
     _activeBookmarks.value = emptyList()
     _activeHighlights.value = emptyList()
   }
@@ -750,10 +836,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
    */
   fun saveComicProgress(chapterIndex: Int, pageInChapter: Int, ratio: Float) {
     val book = _activeBook.value ?: return
-    val chapters = _activeBookChapters.value
-    val safeChapterIdx = chapterIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+    val summaries = _activeBookChapters.value
+    val safeChapterIdx = chapterIndex.coerceIn(0, (summaries.size - 1).coerceAtLeast(0))
     val safePageOffset = pageInChapter.coerceAtLeast(0)
-    chapters.getOrNull(safeChapterIdx)?.let { targetCh ->
+    _activeComicChapters.value.getOrNull(safeChapterIdx)?.let { targetCh ->
       if (_activeChapter.value?.chapterIndex != safeChapterIdx) {
         _activeChapter.value = targetCh
       }
@@ -766,32 +852,110 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
       lastReadAt = now
     )
     _activeBook.value = updated
-    viewModelScope.launch(Dispatchers.IO) {
+    viewModelScope.launch(ioDispatcher) {
       bookDao.updateProgress(book.id, safeChapterIdx, safePageOffset, now)
     }
   }
 
   fun jumpToChapter(index: Int, targetOffset: Int = 0, scrollToEnd: Boolean = false) {
-    val chapters = _activeBookChapters.value
-    if (index in chapters.indices) {
-      val chapter = chapters[index]
-      _activeChapter.value = chapter
-      lastSavedScrollOffset = targetOffset.coerceAtLeast(0)
+    val summaries = _activeBookChapters.value
+    if (index !in summaries.indices) return
+    val book = _activeBook.value ?: return
+    val safeOffset = targetOffset.coerceAtLeast(0)
+
+    if (isComicBookFormat(book.format)) {
+      chapterLoadJob?.cancel()
+      _activeComicChapters.value.getOrNull(index)?.let { targetCh ->
+        _activeChapter.value = targetCh
+      }
+      lastSavedScrollOffset = safeOffset
       _scrollRestoreRequest.value = ScrollRestoreRequest(
         chapterIndex = index,
-        offset = targetOffset.coerceAtLeast(0),
+        offset = safeOffset,
         toEnd = scrollToEnd
       )
-      val book = _activeBook.value ?: return
       val now = System.currentTimeMillis()
       val updated = book.copy(
         currentChapterIndex = index,
-        currentScrollOffset = targetOffset.coerceAtLeast(0),
+        currentScrollOffset = safeOffset,
         lastReadAt = now
       )
       _activeBook.value = updated
-      viewModelScope.launch(Dispatchers.IO) {
-        bookDao.updateProgress(book.id, index, targetOffset.coerceAtLeast(0), now)
+      viewModelScope.launch(ioDispatcher) {
+        bookDao.updateProgress(book.id, index, safeOffset, now)
+      }
+      return
+    }
+
+    // Cancel any superseded chapter window load when user scrubs rapidly
+    chapterLoadJob?.cancel()
+
+    val bookId = book.id
+    val range = windowRangeFor(index, summaries.size)
+    val cachedWindow = _chapterWindow.value
+    val cachedTarget = cachedWindow[index]
+
+    if (cachedTarget != null) {
+      // Zero-wait transition using preloaded adjacent chapter, then asynchronously fill missing neighbor(s)
+      applyChapterWindow(index, cachedWindow)
+      lastSavedScrollOffset = safeOffset
+      _scrollRestoreRequest.value = ScrollRestoreRequest(
+        chapterIndex = index,
+        offset = safeOffset,
+        toEnd = scrollToEnd
+      )
+      val now = System.currentTimeMillis()
+      val updated = book.copy(
+        currentChapterIndex = index,
+        currentScrollOffset = safeOffset,
+        lastReadAt = now
+      )
+      _activeBook.value = updated
+
+      val missingIndices = range.filter { it !in _chapterWindow.value }
+      chapterLoadJob = viewModelScope.launch {
+        if (missingIndices.isNotEmpty()) {
+          val loaded = withContext(ioDispatcher) {
+            bookDao.getChaptersInRange(bookId, missingIndices.first(), missingIndices.last())
+          }
+          ensureActive()
+          if (_activeBook.value?.id != bookId) return@launch
+          val merged = _chapterWindow.value.toMutableMap()
+          loaded.forEach { merged[it.chapterIndex] = it }
+          applyChapterWindow(index, merged)
+        }
+        withContext(ioDispatcher) {
+          bookDao.updateProgress(bookId, index, safeOffset, now)
+        }
+      }
+      return
+    }
+
+    // Distant jump (TOC / scrubber): load target 3-chapter window asynchronously
+    chapterLoadJob = viewModelScope.launch {
+      val loaded = withContext(ioDispatcher) {
+        bookDao.getChaptersInRange(bookId, range.first, range.last)
+      }
+      ensureActive()
+      val currentBook = _activeBook.value
+      if (currentBook == null || currentBook.id != bookId) return@launch
+
+      applyChapterWindow(index, loaded.associateBy { it.chapterIndex })
+      lastSavedScrollOffset = safeOffset
+      _scrollRestoreRequest.value = ScrollRestoreRequest(
+        chapterIndex = index,
+        offset = safeOffset,
+        toEnd = scrollToEnd
+      )
+      val now = System.currentTimeMillis()
+      val updated = currentBook.copy(
+        currentChapterIndex = index,
+        currentScrollOffset = safeOffset,
+        lastReadAt = now
+      )
+      _activeBook.value = updated
+      withContext(ioDispatcher) {
+        bookDao.updateProgress(bookId, index, safeOffset, now)
       }
     }
   }
@@ -1034,55 +1198,69 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
   // --- In-Book Full-Text Search ---
 
-  suspend fun searchInActiveBook(rawQuery: String): List<BookSearchHit> = withContext(Dispatchers.Default) {
+  suspend fun searchInActiveBook(rawQuery: String): List<BookSearchHit> = withContext(defaultDispatcher) {
     val query = rawQuery.trim()
     if (query.isEmpty()) return@withContext emptyList()
-    val chapters = _activeBookChapters.value
+    val bookId = _activeBook.value?.id ?: return@withContext emptyList()
+    val totalChapters = _activeBookChapters.value.size.takeIf { it > 0 }
+      ?: withContext(ioDispatcher) { bookDao.getChapterCount(bookId) }
+    if (totalChapters <= 0) return@withContext emptyList()
+
     val convMode = _readerSettings.value.chineseConversionMode
     val queryConverted = ChineseScriptConverter.convert(query, convMode)
     val querySimp = ChineseScriptConverter.convert(query, ChineseConversionMode.TO_SIMPLIFIED)
     val hits = mutableListOf<BookSearchHit>()
     val maxHits = 200
+    val batchSize = 20
 
-    for (ch in chapters) {
-      if (hits.size >= maxHits) break
-      val plain = ChapterContentEngine.stripImageMarkers(ch.content)
-      if (plain.isBlank()) continue
-      val displayText = ChineseScriptConverter.convert(plain, convMode)
-      val displayTitle = ChineseScriptConverter.convert(ch.title, convMode)
-      val searchTarget = if (convMode == ChineseConversionMode.ORIGINAL) plain else displayText
-
-      var searchPos = 0
-      while (hits.size < maxHits) {
-        var foundIdx = searchTarget.indexOf(queryConverted, startIndex = searchPos, ignoreCase = true)
-        var effectiveLen = queryConverted.length
-        if (foundIdx < 0 && querySimp != queryConverted) {
-          val simpText = ChineseScriptConverter.convert(plain, ChineseConversionMode.TO_SIMPLIFIED)
-          foundIdx = simpText.indexOf(querySimp, startIndex = searchPos, ignoreCase = true)
-          effectiveLen = querySimp.length
-        }
-        if (foundIdx < 0) break
-
-        val snipStart = (foundIdx - 22).coerceAtLeast(0)
-        val snipEnd = (foundIdx + effectiveLen + 38).coerceAtMost(displayText.length)
-        val prefix = if (snipStart > 0) "…" else ""
-        val suffix = if (snipEnd < displayText.length) "…" else ""
-        val snippetBody = displayText.substring(snipStart, snipEnd).replace('\n', ' ')
-        val snippet = "$prefix$snippetBody$suffix"
-        val matchStartInSnippet = prefix.length + (foundIdx - snipStart)
-
-        hits.add(
-          BookSearchHit(
-            chapterIndex = ch.chapterIndex,
-            chapterTitle = displayTitle,
-            charOffset = foundIdx,
-            snippet = snippet,
-            matchStartInSnippet = matchStartInSnippet,
-            matchLength = effectiveLen.coerceAtMost((snippet.length - matchStartInSnippet).coerceAtLeast(0))
-          )
-        )
-        searchPos = foundIdx + effectiveLen.coerceAtLeast(1)
+    var batchStart = 0
+    while (batchStart < totalChapters && hits.size < maxHits) {
+      ensureActive()
+      val batchEnd = (batchStart + batchSize - 1).coerceAtMost(totalChapters - 1)
+      val batch = withContext(ioDispatcher) {
+        bookDao.getChaptersInRange(bookId, batchStart, batchEnd)
       }
+      for (ch in batch) {
+        if (hits.size >= maxHits) break
+        val plain = ChapterContentEngine.stripImageMarkers(ch.content)
+        if (plain.isBlank()) continue
+        val displayText = ChineseScriptConverter.convert(plain, convMode)
+        val displayTitle = ChineseScriptConverter.convert(ch.title, convMode)
+        val searchTarget = if (convMode == ChineseConversionMode.ORIGINAL) plain else displayText
+
+        var searchPos = 0
+        while (hits.size < maxHits) {
+          var foundIdx = searchTarget.indexOf(queryConverted, startIndex = searchPos, ignoreCase = true)
+          var effectiveLen = queryConverted.length
+          if (foundIdx < 0 && querySimp != queryConverted) {
+            val simpText = ChineseScriptConverter.convert(plain, ChineseConversionMode.TO_SIMPLIFIED)
+            foundIdx = simpText.indexOf(querySimp, startIndex = searchPos, ignoreCase = true)
+            effectiveLen = querySimp.length
+          }
+          if (foundIdx < 0) break
+
+          val snipStart = (foundIdx - 22).coerceAtLeast(0)
+          val snipEnd = (foundIdx + effectiveLen + 38).coerceAtMost(displayText.length)
+          val prefix = if (snipStart > 0) "…" else ""
+          val suffix = if (snipEnd < displayText.length) "…" else ""
+          val snippetBody = displayText.substring(snipStart, snipEnd).replace('\n', ' ')
+          val snippet = "$prefix$snippetBody$suffix"
+          val matchStartInSnippet = prefix.length + (foundIdx - snipStart)
+
+          hits.add(
+            BookSearchHit(
+              chapterIndex = ch.chapterIndex,
+              chapterTitle = displayTitle,
+              charOffset = foundIdx,
+              snippet = snippet,
+              matchStartInSnippet = matchStartInSnippet,
+              matchLength = effectiveLen.coerceAtMost((snippet.length - matchStartInSnippet).coerceAtLeast(0))
+            )
+          )
+          searchPos = foundIdx + effectiveLen.coerceAtLeast(1)
+        }
+      }
+      batchStart = batchEnd + 1
     }
     hits
   }

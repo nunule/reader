@@ -914,7 +914,7 @@ class ReaderEssentialFeaturesTest {
             showProgress = true
           )
           TocBottomSheetContent(
-            chapters = listOf(ChapterEntity(id = 1L, bookId = 1L, chapterIndex = 0, title = "第一章 序幕", content = "正文")),
+            chapters = listOf(com.example.data.ChapterSummary(id = 1L, bookId = 1L, chapterIndex = 0, title = "第一章 序幕", characterCount = 2)),
             currentChapterIndex = 0,
             bookmarks = emptyList(),
             highlights = listOf(sampleHighlight),
