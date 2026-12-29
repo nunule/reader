@@ -64,7 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.BookEntity
+import com.example.data.BookSummary
 import com.example.data.ReadingSessionEntity
 import com.example.ui.theme.BrandCoral
 import com.example.ui.theme.PlusJakartaSansFontFamily
@@ -801,7 +801,7 @@ data class AggregatedStats(
 fun calculateStats(
   sessions: List<ReadingSessionEntity>,
   period: StatsPeriod,
-  allBooks: List<BookEntity>,
+  allBooks: List<BookSummary>,
   chapterCounts: Map<Long, Int>
 ): AggregatedStats {
   val now = Calendar.getInstance()

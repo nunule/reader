@@ -267,7 +267,7 @@ fun EditableRangeSlider(
         modifier = Modifier.padding(end = 6.dp)
       )
 
-      Slider(
+      AccessibleSlider(
         value = sliderPosition,
         onValueChange = { raw ->
           isDragging = true
@@ -278,6 +278,8 @@ fun EditableRangeSlider(
             onValueChange(snapped)
           }
         },
+        contentDescription = label,
+        stateDescription = valueFormatter(displayedValue),
         onValueChangeFinished = {
           val finalSnapped = snapSliderValue(rawDragPosition, minValue, effectiveMax, stepIncrement)
           isDragging = false

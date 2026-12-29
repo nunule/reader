@@ -82,6 +82,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.ui.components.AccessibleColorSwatchRow
+import com.example.ui.components.ColorSwatchOption
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -102,6 +104,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BookEntity
+import com.example.data.BookSummary
 import com.example.ui.components.BatchMoveGroupDialog
 import com.example.ui.components.BookCoverView
 import com.example.ui.components.EditBookMetadataDialog
@@ -120,7 +123,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-private fun computeBookProgress(book: BookEntity, totalChapters: Int): Float {
+private fun computeBookProgress(book: BookSummary, totalChapters: Int): Float {
   if (totalChapters <= 0) return 0f
   if (book.currentChapterIndex == 0 && book.currentScrollOffset == 0) return 0f
   return ((book.currentChapterIndex + 1).toFloat() / totalChapters.toFloat()).coerceIn(0f, 1f)
@@ -447,6 +450,7 @@ fun BookshelfScreen(
           ModernHeroReadingCard(
             book = currentlyReadingBook,
             progress = computeBookProgress(currentlyReadingBook, totalChapters),
+            loadCoverData = viewModel::loadBookCoverData,
             onContinue = { viewModel.openBook(currentlyReadingBook) }
           )
         }
@@ -643,6 +647,7 @@ fun BookshelfScreen(
                       ModernBookGridItem(
                         book = book,
                         progress = prog,
+                        loadCoverData = viewModel::loadBookCoverData,
                         isSelectionMode = isSelectionMode,
                         isSelected = book.id in selectedBookIds,
                         onClick = {
@@ -665,6 +670,7 @@ fun BookshelfScreen(
                     ModernBookGridItem(
                       book = book,
                       progress = prog,
+                      loadCoverData = viewModel::loadBookCoverData,
                       isSelectionMode = isSelectionMode,
                       isSelected = book.id in selectedBookIds,
                       onClick = {
@@ -707,6 +713,7 @@ fun BookshelfScreen(
                       ModernBookListItem(
                         book = book,
                         progress = prog,
+                        loadCoverData = viewModel::loadBookCoverData,
                         isSelectionMode = isSelectionMode,
                         isSelected = book.id in selectedBookIds,
                         onClick = {
@@ -729,6 +736,7 @@ fun BookshelfScreen(
                     ModernBookListItem(
                       book = book,
                       progress = prog,
+                      loadCoverData = viewModel::loadBookCoverData,
                       isSelectionMode = isSelectionMode,
                       isSelected = book.id in selectedBookIds,
                       onClick = {
@@ -897,8 +905,9 @@ fun BookshelfScreen(
 
 @Composable
 fun ModernHeroReadingCard(
-  book: BookEntity,
+  book: BookSummary,
   progress: Float,
+  loadCoverData: suspend (Long) -> ByteArray?,
   onContinue: () -> Unit
 ) {
   val pixelStyle = isPixelStyle
@@ -927,6 +936,7 @@ fun ModernHeroReadingCard(
     ) {
       BookCoverView(
         book = book,
+        loadCoverData = loadCoverData,
         width = 74.dp,
         height = 108.dp
       )
@@ -1027,8 +1037,9 @@ fun ModernHeroReadingCard(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ModernBookGridItem(
-  book: BookEntity,
+  book: BookSummary,
   progress: Float,
+  loadCoverData: suspend (Long) -> ByteArray?,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
   onClick: () -> Unit,
@@ -1053,6 +1064,7 @@ fun ModernBookGridItem(
     Box(modifier = Modifier.width(108.dp).height(156.dp)) {
       BookCoverView(
         book = book,
+        loadCoverData = loadCoverData,
         width = 108.dp,
         height = 156.dp
       )
@@ -1236,8 +1248,9 @@ fun ModernBookGridItem(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ModernBookListItem(
-  book: BookEntity,
+  book: BookSummary,
   progress: Float,
+  loadCoverData: suspend (Long) -> ByteArray?,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
   onClick: () -> Unit,
@@ -1288,6 +1301,7 @@ fun ModernBookListItem(
       Box {
         BookCoverView(
           book = book,
+          loadCoverData = loadCoverData,
           width = 60.dp,
           height = 88.dp
         )
@@ -1508,10 +1522,25 @@ fun ModernCoverEditorDialog(
   val onAccent = MaterialTheme.colorScheme.onPrimary
   val hairline = MaterialTheme.colorScheme.outlineVariant
 
-  val colorOptions = listOf(
-    "#27272A", "#334155", "#3F4E4F", "#4A5568",
-    "#57534E", "#6B4E4E", "#3B4A59", "#4B5548", "#18181B"
-  )
+  val colorOptions = remember {
+    listOf(
+      "#27272A" to "曜石炭",
+      "#334155" to "深岩灰",
+      "#3F4E4F" to "黛青绿",
+      "#4A5568" to "蓝灰石",
+      "#57534E" to "暖褐灰",
+      "#6B4E4E" to "绛红褐",
+      "#3B4A59" to "靛海蓝",
+      "#4B5548" to "苔藓绿",
+      "#18181B" to "墨玉黑"
+    ).map { (hex, label) ->
+      ColorSwatchOption(
+        value = hex,
+        label = label,
+        color = Color(android.graphics.Color.parseColor(hex))
+      )
+    }
+  }
   val patternOptions = listOf(
     "MINIMAL" to "极简",
     "CLASSIC" to "双框",
@@ -1596,39 +1625,19 @@ fun ModernCoverEditorDialog(
         )
         Spacer(modifier = Modifier.height(8.dp))
 
-        LazyRow(
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        AccessibleColorSwatchRow(
+          options = colorOptions,
+          selectedValue = selectedColorHex,
+          onSelect = { hex ->
+            selectedColorHex = hex
+            if (previewBytes != null) resetCustomImage = true
+          },
+          swatchSize = 36.dp,
+          spacing = 10.dp,
+          scrollable = true,
+          checkmarkSize = 18.dp,
           modifier = Modifier.fillMaxWidth()
-        ) {
-          items(colorOptions) { hex ->
-            val color = Color(android.graphics.Color.parseColor(hex))
-            val isSelected = selectedColorHex.equals(hex, ignoreCase = true)
-            Box(
-              modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(color)
-                .clickable {
-                  selectedColorHex = hex
-                  if (previewBytes != null) resetCustomImage = true
-                }
-                .then(
-                  if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier
-                ),
-              contentAlignment = Alignment.Center
-            ) {
-              if (isSelected) {
-                Icon(
-                  Icons.Default.Check,
-                  contentDescription = null,
-                  tint = Color.White,
-                  modifier = Modifier.size(18.dp)
-                )
-              }
-            }
-          }
-        }
+        )
 
         Spacer(modifier = Modifier.height(16.dp))
 

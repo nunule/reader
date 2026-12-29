@@ -38,7 +38,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.preferences.ReaderTheme
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -47,6 +50,8 @@ import java.util.concurrent.ConcurrentHashMap
  * Memory-safe LRU bitmap cache + fast bounds reader for extracted EPUB chapter illustrations.
  */
 object EpubImageCache {
+  const val DEFAULT_ASPECT_RATIO: Float = 1.35f
+
   private val maxCacheKb: Int = run {
     val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt().coerceAtLeast(16 * 1024)
     (maxMemoryKb / 8).coerceIn(8 * 1024, 48 * 1024)
@@ -63,24 +68,58 @@ object EpubImageCache {
   fun getCached(path: String): ImageBitmap? = bitmapCache.get(path)
 
   /**
+   * Returns the cached width / height ratio from memory without performing any disk I/O.
+   */
+  fun getCachedAspectRatio(path: String): Float? = aspectRatioCache[path]
+
+  /**
+   * Non-blocking lookup suitable for [com.example.reader.engine.PagePaginator.paginateRich]'s
+   * imageAspectRatioProvider: reads only in-memory cache values and never touches the filesystem.
+   */
+  fun getCachedAspectRatioOrDefault(path: String): Float = aspectRatioCache[path] ?: DEFAULT_ASPECT_RATIO
+
+  /**
+   * Preloads image aspect ratios for all uncached [paths] on [ioDispatcher] into [aspectRatioCache]
+   * so subsequent pagination only reads in-memory values.
+   */
+  suspend fun preloadAspectRatios(
+    paths: Iterable<String>,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+  ) {
+    val missingPaths = LinkedHashSet<String>()
+    for (path in paths) {
+      if (path.isNotBlank() && !aspectRatioCache.containsKey(path)) {
+        missingPaths.add(path)
+      }
+    }
+    if (missingPaths.isEmpty()) return
+    withContext(ioDispatcher) {
+      for (path in missingPaths) {
+        currentCoroutineContext().ensureActive()
+        readAspectRatio(path)
+      }
+    }
+  }
+
+  /**
    * Reads width / height ratio using BitmapFactory.inJustDecodeBounds = true without allocating pixels.
    */
   fun readAspectRatio(path: String): Float {
     aspectRatioCache[path]?.let { return it }
     val file = File(path)
-    if (!file.exists()) return 1.35f
+    if (!file.exists()) return DEFAULT_ASPECT_RATIO
     return try {
       val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeFile(file.absolutePath, opts)
       val ratio = if (opts.outWidth > 0 && opts.outHeight > 0) {
         (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.35f, 3.2f)
       } else {
-        1.35f
+        DEFAULT_ASPECT_RATIO
       }
       aspectRatioCache[path] = ratio
       ratio
     } catch (_: Throwable) {
-      1.35f
+      DEFAULT_ASPECT_RATIO
     }
   }
 
