@@ -233,7 +233,7 @@ fun ComicReaderView(
           Icon(
             Icons.Default.BrokenImage,
             contentDescription = "未找到漫画画面",
-            tint = canvasOnBg.copy(alpha = 0.5f),
+            tint = canvasOnBg.copy(alpha = 0.55f),
             modifier = Modifier.size(40.dp)
           )
           Spacer(modifier = Modifier.height(10.dp))
@@ -590,7 +590,7 @@ fun ComicReaderView(
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
         shape = RoundedCornerShape(22.dp),
         shadowElevation = 6.dp,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
       ) {
         Row(
@@ -685,7 +685,7 @@ fun ComicReaderView(
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
         shape = RoundedCornerShape(24.dp),
         shadowElevation = 8.dp,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
       ) {
         Column(
@@ -878,14 +878,14 @@ private fun ComicPageImageView(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
           CircularProgressIndicator(
             strokeWidth = 2.dp,
-            color = canvasOnBg.copy(alpha = 0.65f),
+            color = canvasOnBg.copy(alpha = 0.85f),
             modifier = Modifier.size(28.dp)
           )
           Spacer(modifier = Modifier.height(8.dp))
           Text(
             text = "第 $pageNumber 页",
             fontSize = 12.sp,
-            color = canvasOnBg.copy(alpha = 0.55f)
+            color = canvasOnBg.copy(alpha = 0.70f)
           )
         }
       }
@@ -900,14 +900,14 @@ private fun ComicPageImageView(
           Icon(
             Icons.Default.BrokenImage,
             contentDescription = "第 $pageNumber 页加载失败",
-            tint = canvasOnBg.copy(alpha = 0.45f),
+            tint = canvasOnBg.copy(alpha = 0.55f),
             modifier = Modifier.size(30.dp)
           )
           Spacer(modifier = Modifier.height(6.dp))
           Text(
             text = "第 $pageNumber 页加载失败",
             fontSize = 12.sp,
-            color = canvasOnBg.copy(alpha = 0.55f)
+            color = canvasOnBg.copy(alpha = 0.70f)
           )
         }
       }

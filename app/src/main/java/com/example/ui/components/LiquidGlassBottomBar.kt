@@ -193,7 +193,7 @@ fun LiquidGlassBottomBar(
   }
 
   val activeContentColor = if (isDark) Color(0xFFFAFAFA) else Color(0xFF0A0A0D)
-  val inactiveContentColor = if (isDark) Color(0xFF9CA3AF) else Color(0xFF6B7280)
+  val inactiveContentColor = if (isDark) Color(0xFF9CA3AF) else Color(0xFF525866)
 
   Box(
     modifier = modifier

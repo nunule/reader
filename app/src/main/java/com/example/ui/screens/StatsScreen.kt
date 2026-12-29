@@ -460,10 +460,10 @@ fun ModernHeroStatsCard(
   }
   val pixelStyle = isPixelStyle
   val primaryColor = MaterialTheme.colorScheme.primary
-  val trackColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
+  val trackColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
   val heroBg = if (pixelStyle) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
   val heroTitleColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-  val heroSubColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+  val heroSubColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
 
   Card(
     modifier = Modifier.fillMaxWidth(),
@@ -583,7 +583,7 @@ fun ModernBarChart(
   val pixelStyle = isPixelStyle
   val primaryColor = MaterialTheme.colorScheme.primary
   val highlightColor = if (pixelStyle) MaterialTheme.colorScheme.tertiary else BrandCoral
-  val neutralColor = MaterialTheme.colorScheme.surfaceVariant
+  val neutralColor = MaterialTheme.colorScheme.outline
   val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
   val textColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
 

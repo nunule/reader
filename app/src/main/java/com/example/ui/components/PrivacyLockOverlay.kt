@@ -229,7 +229,7 @@ fun PrivacyLockOverlay(
         Surface(
           color = if (pixelStyle) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
           shape = CircleShape,
-          border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+          border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
           modifier = Modifier.size(64.dp)
         ) {
           Box(contentAlignment = Alignment.Center) {
@@ -284,7 +284,7 @@ fun PrivacyLockOverlay(
                 .clip(CircleShape)
                 .background(
                   if (filled) MaterialTheme.colorScheme.primary
-                  else MaterialTheme.colorScheme.outlineVariant
+                  else MaterialTheme.colorScheme.outline
                 )
             )
           }
@@ -452,7 +452,7 @@ private fun PinKeyButton(
     onClick = onClick,
     shape = CircleShape,
     color = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
-    border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+    border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
     modifier = Modifier
       .size(68.dp)
       .testTag(testTag)

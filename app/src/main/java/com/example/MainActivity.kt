@@ -36,7 +36,6 @@ import com.example.ui.screens.BookshelfScreen
 import com.example.ui.screens.ReaderScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StatsScreen
-import com.example.ui.theme.BrandCoral
 import com.example.ui.theme.LocalAppUiStyle
 import com.example.ui.theme.ReaderLifeTheme
 import com.example.viewmodel.NavigationTab
@@ -138,7 +137,7 @@ fun ReaderLifeApp(viewModel: ReaderViewModel) {
             snackbarData = data,
             containerColor = MaterialTheme.colorScheme.inverseSurface,
             contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-            actionColor = if (isPixel) MaterialTheme.colorScheme.primaryContainer else BrandCoral
+            actionColor = if (isPixel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.inversePrimary
           )
         }
 

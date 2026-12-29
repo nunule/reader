@@ -86,7 +86,7 @@ fun PillSegmentedTabBar(
   Surface(
     color = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.78f else 0.86f),
     shape = CircleShape,
-    border = if (pixelStyle) null else BorderStroke(0.5.dp, hairline.copy(alpha = 0.65f)),
+    border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
     modifier = modifier
       .fillMaxWidth()
       .height(44.dp)
@@ -127,7 +127,7 @@ fun PillSegmentedTabBar(
             if (pixelStyle) Modifier
             else Modifier.border(
               width = 0.5.dp,
-              color = if (isDark) Color.White.copy(alpha = 0.14f) else hairline.copy(alpha = 0.8f),
+              color = MaterialTheme.colorScheme.outline,
               shape = CircleShape
             )
           )
@@ -327,7 +327,7 @@ fun InteractiveFastScrollbar(
           .fillMaxHeight()
           .width(3.dp)
           .clip(CircleShape)
-          .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+          .background(MaterialTheme.colorScheme.outline)
       )
 
       // Draggable capsule thumb
@@ -341,7 +341,7 @@ fun InteractiveFastScrollbar(
           .clip(CircleShape)
           .background(
             if (isDragging) accent
-            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
           )
       )
     }
