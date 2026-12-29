@@ -145,14 +145,91 @@ object PdfComicParser {
   }
 }
 
+internal interface PdfRendererSession : AutoCloseable {
+  val pageCount: Int
+  fun renderPageBitmap(pageIndex: Int, targetWidthPx: Int): Bitmap?
+}
+
 /**
- * Thread-safe on-demand PDF page renderer + LRU ImageBitmap cache for crisp, low-memory comic reading.
+ * Thread-safe on-demand PDF page renderer + LRU ImageBitmap cache + bounded LRU PdfRenderer pool
+ * for crisp, low-memory comic reading without reopening the PDF on every page turn.
  */
 object PdfPageBitmapCache {
+  private const val MAX_OPEN_RENDERERS = 3
+
+  private class AndroidPdfRendererSession(
+    private val pfd: ParcelFileDescriptor,
+    private val renderer: PdfRenderer
+  ) : PdfRendererSession {
+    override val pageCount: Int
+      get() = renderer.pageCount
+
+    override fun renderPageBitmap(pageIndex: Int, targetWidthPx: Int): Bitmap? {
+      return PdfComicParser.renderPageBitmap(renderer, pageIndex, targetWidthPx)
+    }
+
+    override fun close() {
+      try { renderer.close() } catch (_: Exception) {}
+      try { pfd.close() } catch (_: Exception) {}
+    }
+  }
+
+  private class PooledPdfRenderer(
+    val session: PdfRendererSession,
+    val lastModified: Long,
+    val fileLength: Long
+  ) {
+    var inUseCount: Int = 0
+    var closed: Boolean = false
+    var pendingClose: Boolean = false
+
+    fun closeNow() {
+      if (closed) return
+      closed = true
+      try { session.close() } catch (_: Exception) {}
+    }
+  }
+
+  private val defaultSessionFactory: (File) -> PdfRendererSession? = { file ->
+    var pfd: ParcelFileDescriptor? = null
+    var renderer: PdfRenderer? = null
+    try {
+      pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+      renderer = PdfRenderer(pfd)
+      AndroidPdfRendererSession(pfd, renderer)
+    } catch (_: Exception) {
+      try { renderer?.close() } catch (_: Exception) {}
+      try { pfd?.close() } catch (_: Exception) {}
+      null
+    }
+  }
+
+  @Volatile
+  internal var sessionFactory: (File) -> PdfRendererSession? = defaultSessionFactory
+
   private val cache = object : LruCache<String, ImageBitmap>(12) {}
   private val fileLocks = ConcurrentHashMap<String, Any>()
+  private val poolLock = Any()
+  private val rendererPool = LinkedHashMap<String, PooledPdfRenderer>(MAX_OPEN_RENDERERS + 1, 0.75f, true)
+  private val rendererOpenCounter = java.util.concurrent.atomic.AtomicInteger(0)
+  private val rendererCloseCounter = java.util.concurrent.atomic.AtomicInteger(0)
   @Volatile
   private var allowedRootDir: File? = null
+
+  internal fun pooledRendererCount(): Int = synchronized(poolLock) { rendererPool.size }
+
+  internal fun totalRendererOpenCount(): Int = rendererOpenCounter.get()
+
+  internal fun totalRendererCloseCount(): Int = rendererCloseCounter.get()
+
+  internal fun resetPoolStatsForTest() {
+    rendererOpenCounter.set(0)
+    rendererCloseCounter.set(0)
+  }
+
+  internal fun resetSessionFactoryForTest() {
+    sessionFactory = defaultSessionFactory
+  }
 
   fun configureAllowedRoot(rootDir: File?) {
     allowedRootDir = try {
@@ -172,6 +249,114 @@ object PdfPageBitmapCache {
     return if (file.exists() && file.isFile) file else null
   }
 
+  private fun closeHandle(handle: PooledPdfRenderer) {
+    if (!handle.closed) {
+      handle.closeNow()
+      rendererCloseCounter.incrementAndGet()
+    }
+  }
+
+  private fun acquireRenderer(
+    pdfPath: String,
+    file: File
+  ): Pair<PooledPdfRenderer, Boolean>? {
+    val lastModified = file.lastModified()
+    val fileLength = file.length()
+    var staleToClose: PooledPdfRenderer? = null
+
+    synchronized(poolLock) {
+      val existing = rendererPool[pdfPath]
+      if (existing != null) {
+        if (!existing.closed &&
+          !existing.pendingClose &&
+          existing.lastModified == lastModified &&
+          existing.fileLength == fileLength
+        ) {
+          existing.inUseCount++
+          return existing to true
+        }
+        rendererPool.remove(pdfPath)
+        if (existing.inUseCount == 0) {
+          staleToClose = existing
+        } else {
+          existing.pendingClose = true
+        }
+      }
+    }
+    staleToClose?.let { closeHandle(it) }
+
+    val session = try {
+      sessionFactory(file)
+    } catch (_: Exception) {
+      null
+    } ?: return null
+    rendererOpenCounter.incrementAndGet()
+    val created = PooledPdfRenderer(
+      session = session,
+      lastModified = lastModified,
+      fileLength = fileLength
+    ).apply {
+      inUseCount = 1
+    }
+
+    val evictedToClose = mutableListOf<PooledPdfRenderer>()
+    synchronized(poolLock) {
+      val replaced = rendererPool.put(pdfPath, created)
+      if (replaced != null && replaced !== created) {
+        if (replaced.inUseCount == 0) {
+          evictedToClose.add(replaced)
+        } else {
+          replaced.pendingClose = true
+        }
+      }
+      val it = rendererPool.entries.iterator()
+      while (rendererPool.size > MAX_OPEN_RENDERERS && it.hasNext()) {
+        val entry = it.next()
+        if (entry.key == pdfPath) continue
+        val candidate = entry.value
+        it.remove()
+        if (candidate.inUseCount == 0) {
+          evictedToClose.add(candidate)
+        } else {
+          candidate.pendingClose = true
+        }
+      }
+    }
+    evictedToClose.forEach { closeHandle(it) }
+    return created to false
+  }
+
+  private fun invalidateRenderer(pdfPath: String, handle: PooledPdfRenderer) {
+    var shouldCloseNow = false
+    synchronized(poolLock) {
+      if (rendererPool[pdfPath] === handle) {
+        rendererPool.remove(pdfPath)
+      }
+      handle.pendingClose = true
+      if (handle.inUseCount == 0) {
+        shouldCloseNow = true
+      }
+    }
+    if (shouldCloseNow) {
+      closeHandle(handle)
+    }
+  }
+
+  private fun releaseRenderer(handle: PooledPdfRenderer) {
+    var shouldCloseNow = false
+    synchronized(poolLock) {
+      if (handle.inUseCount > 0) {
+        handle.inUseCount--
+      }
+      if (handle.inUseCount == 0 && handle.pendingClose) {
+        shouldCloseNow = true
+      }
+    }
+    if (shouldCloseNow) {
+      closeHandle(handle)
+    }
+  }
+
   private fun cacheKey(pdfPath: String, pageIndex: Int, widthBucket: Int): String {
     return "$pdfPath#$pageIndex@$widthBucket"
   }
@@ -186,7 +371,11 @@ object PdfPageBitmapCache {
     targetWidthPx: Int = 1280,
     allowedRoot: File? = allowedRootDir
   ): ImageBitmap? {
-    val file = resolveReadablePdfFile(pdfPath, allowedRoot) ?: return null
+    val file = resolveReadablePdfFile(pdfPath, allowedRoot)
+    if (file == null) {
+      evictFile(pdfPath)
+      return null
+    }
     val bucket = ((targetWidthPx + 159) / 160) * 160
     val key = cacheKey(pdfPath, pageIndex, bucket)
     cache.get(key)?.let { return it }
@@ -194,31 +383,71 @@ object PdfPageBitmapCache {
     val lock = fileLocks.getOrPut(pdfPath) { Any() }
     return synchronized(lock) {
       cache.get(key)?.let { return@synchronized it }
-      var pfd: ParcelFileDescriptor? = null
-      var renderer: PdfRenderer? = null
-      try {
-        pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-        renderer = PdfRenderer(pfd)
-        val bmp = PdfComicParser.renderPageBitmap(renderer, pageIndex, bucket) ?: return@synchronized null
-        val imageBitmap = bmp.asImageBitmap()
-        cache.put(key, imageBitmap)
-        imageBitmap
-      } catch (_: Exception) {
-        null
-      } finally {
-        try { renderer?.close() } catch (_: Exception) {}
-        try { pfd?.close() } catch (_: Exception) {}
+      var attempt = 0
+      while (attempt < 2) {
+        attempt++
+        val acquired = acquireRenderer(pdfPath, file) ?: return@synchronized null
+        val (pooled, wasReused) = acquired
+        var threw = false
+        try {
+          val bmp = pooled.session.renderPageBitmap(pageIndex, bucket)
+            ?: return@synchronized null
+          val imageBitmap = bmp.asImageBitmap()
+          cache.put(key, imageBitmap)
+          return@synchronized imageBitmap
+        } catch (_: Exception) {
+          threw = true
+          invalidateRenderer(pdfPath, pooled)
+        } finally {
+          releaseRenderer(pooled)
+        }
+        if (!threw || !wasReused) {
+          return@synchronized null
+        }
       }
+      null
     }
   }
 
   fun evictFile(pdfPath: String) {
-    val prefix = "$pdfPath#"
-    cache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { cache.remove(it) }
-    fileLocks.remove(pdfPath)
+    val lock = fileLocks[pdfPath]
+    val evictAction = {
+      var toClose: PooledPdfRenderer? = null
+      synchronized(poolLock) {
+        val existing = rendererPool.remove(pdfPath)
+        if (existing != null) {
+          if (existing.inUseCount == 0) {
+            toClose = existing
+          } else {
+            existing.pendingClose = true
+          }
+        }
+      }
+      toClose?.let { closeHandle(it) }
+      val prefix = "$pdfPath#"
+      cache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { cache.remove(it) }
+      fileLocks.remove(pdfPath)
+    }
+    if (lock != null) {
+      synchronized(lock) { evictAction() }
+    } else {
+      evictAction()
+    }
   }
 
   fun clearAll() {
+    val toClose = mutableListOf<PooledPdfRenderer>()
+    synchronized(poolLock) {
+      for (handle in rendererPool.values) {
+        if (handle.inUseCount == 0) {
+          toClose.add(handle)
+        } else {
+          handle.pendingClose = true
+        }
+      }
+      rendererPool.clear()
+    }
+    toClose.forEach { closeHandle(it) }
     cache.evictAll()
     fileLocks.clear()
   }

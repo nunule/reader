@@ -13,6 +13,7 @@ import java.io.StringReader
 import java.net.URLDecoder
 import java.nio.charset.Charset
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.regex.Pattern
 import java.util.zip.ZipInputStream
 import org.xmlpull.v1.XmlPullParser
@@ -27,8 +28,69 @@ object EpubParser {
     "(?is)<(?:li|p|div|dd|dt|h[1-6])\\b[^>]*>\\s*(?:<span\\b[^>]*>\\s*)*<a\\b([^>]*)>(.*?)</a>(?:\\s*</span>)*\\s*</(?:li|p|div|dd|dt|h[1-6])>"
   )
   private val STANDALONE_ANCHOR_REGEX = Regex("(?is)<a\\b([^>]*)>(.*?)</a>")
+  private val BARE_TOC_ANCHOR_REGEX = Regex("(?is)<a\\b([^>]*)>(.*?)</a>(?=\\s*(?:<br\\s*/?>|\\r?\\n|$))")
+  private val TOC_NAV_BLOCK_REGEX = Regex(
+    "(?is)<nav\\b[^>]*?(?:epub:type|role)\\s*=\\s*[\"'][^\"']*toc[^\"']*[\"'][^>]*>(.*?)</nav>"
+  )
+  private val FALLBACK_NAV_BLOCK_REGEX = Regex("(?is)<nav\\b[^>]*>(.*?)</nav>")
   private val HREF_PLACEHOLDER_REGEX = Regex("^\\[\\[HREF:([^|\\]]+)\\|([^\\]]+)]]$")
   private val ANCHOR_ID_REGEX = Regex("(?i)\\b(?:id|name)\\s*=\\s*[\"']([^\"']+)[\"']")
+  private val BODY_PATTERN = Pattern.compile("<body[^>]*>(.*?)</body>", Pattern.CASE_INSENSITIVE or Pattern.DOTALL)
+  private val OPENING_TAG_PATTERN = Pattern.compile("<[a-zA-Z0-9:_-]+\\b[^>]*>", Pattern.CASE_INSENSITIVE or Pattern.DOTALL)
+  private val ANCHOR_ATTR_PATTERN = Pattern.compile("\\b(?:id|name)\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE)
+  private val WHITESPACE_REGEX = Regex("\\s+")
+  private val SCRIPT_TAG_REGEX = Regex("(?is)<script[^>]*>.*?</script>")
+  private val STYLE_TAG_REGEX = Regex("(?is)<style[^>]*>.*?</style>")
+  private val HTML_COMMENT_REGEX = Regex("(?is)<!--.*?-->")
+  private val BR_TAG_REGEX = Regex("(?i)<br\\s*/?>")
+  private val CLOSE_P_TAG_REGEX = Regex("(?i)</p>")
+  private val CLOSE_DIV_TAG_REGEX = Regex("(?i)</div>")
+  private val CLOSE_LI_TAG_REGEX = Regex("(?i)</li>")
+  private val CLOSE_FIGURE_TAG_REGEX = Regex("(?i)</figure>")
+  private val CLOSE_FIGCAPTION_TAG_REGEX = Regex("(?i)</figcaption>")
+  private val CLOSE_HEADING_TAG_REGEX = Regex("(?i)</h[1-6]>")
+  private val HEADING_TAG_PATTERN = Pattern.compile("<h[1-6][^>]*>(.*?)</h[1-6]>", Pattern.CASE_INSENSITIVE or Pattern.DOTALL)
+  private val CLASS_HEADING_PATTERN = Pattern.compile(
+    "<(?:p|div|span)\\b[^>]*class\\s*=\\s*[\"'][^\"']*(?:title|chapter|heading|chap|biaoti|subtitle|part)[^\"']*[\"'][^>]*>(.*?)</(?:p|div|span)>",
+    Pattern.CASE_INSENSITIVE or Pattern.DOTALL
+  )
+  private val TITLE_TAG_PATTERN = Pattern.compile("<title[^>]*>(.*?)</title>", Pattern.CASE_INSENSITIVE or Pattern.DOTALL)
+  private val SNIPPET_LEADING_PUNCT_REGEX = Regex("^[\\s　“\"‘'「『]+")
+  private val EPUB_TYPE_ATTR_REGEX = Regex("(?i)epub:type\\s*=\\s*[\"']([^\"']+)[\"']")
+  private val GENERIC_FILENAME_TITLE_REGEX = Regex(
+    "^(?:part|text|split|sec|section|xhtml|html|page|file|item|index|calibre)[_-]?\\d+(?:[_-]\\d+)?$"
+  )
+  private val TITLE_KEY_PUNCT_REGEX = Regex("[\\s·\\-—_:：、.．【】\\[\\]《》()（）]")
+  private val CDATA_REGEX = Regex("(?s)<!\\[CDATA\\[(.*?)]]>")
+  private val CHARSET_HINT_PATTERN = Pattern.compile(
+    "encoding=[\"']([^\"']+)[\"']|charset=[\"']?([a-zA-Z0-9_-]+)",
+    Pattern.CASE_INSENSITIVE
+  )
+  private val STRIP_TAGS_REGEX = Regex("<[^>]*>")
+  private val ATTR_PATTERN_CACHE = ConcurrentHashMap<String, Pattern>()
+  private val HTML_NAMED_ENTITIES: Map<String, String> = hashMapOf(
+    "nbsp" to " ",
+    "ensp" to " ",
+    "emsp" to "　",
+    "thinsp" to " ",
+    "quot" to "\"",
+    "ldquo" to "“",
+    "rdquo" to "”",
+    "lsquo" to "‘",
+    "rsquo" to "’",
+    "apos" to "'",
+    "lt" to "<",
+    "gt" to ">",
+    "hellip" to "…",
+    "mdash" to "—",
+    "ndash" to "–",
+    "middot" to "·",
+    "bull" to "•",
+    "copy" to "©",
+    "deg" to "°",
+    "times" to "×",
+    "amp" to "&"
+  )
   private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
   private val TEXT_DOCUMENT_EXTENSIONS = setOf("xml", "opf", "ncx", "xhtml", "html", "htm", "txt")
   private const val MAX_DISK_IMAGE_ENTRIES = 6_000
@@ -930,15 +992,12 @@ object EpubParser {
     navDir: String,
     entryIndex: EntryIndex
   ): List<TocEntry> {
-    val tocNavBlock = Regex(
-      "(?is)<nav\\b[^>]*?(?:epub:type|role)\\s*=\\s*[\"'][^\"']*toc[^\"']*[\"'][^>]*>(.*?)</nav>"
-    ).find(navHtml)?.groupValues?.get(1)
-      ?: Regex("(?is)<nav\\b[^>]*>(.*?)</nav>").find(navHtml)?.groupValues?.get(1)
+    val tocNavBlock = TOC_NAV_BLOCK_REGEX.find(navHtml)?.groupValues?.get(1)
+      ?: FALLBACK_NAV_BLOCK_REGEX.find(navHtml)?.groupValues?.get(1)
       ?: return emptyList()
 
     val result = mutableListOf<TocEntry>()
-    val anchorRegex = Regex("(?is)<a\\b([^>]*)>(.*?)</a>")
-    for (match in anchorRegex.findAll(tocNavBlock)) {
+    for (match in STANDALONE_ANCHOR_REGEX.findAll(tocNavBlock)) {
       val attrs = match.groupValues[1]
       val rawHref = extractAttr(attrs, "href") ?: continue
       val label = normalizeWhitespace(htmlUnescape(stripTags(unwrapCdata(match.groupValues[2]))))
@@ -1109,16 +1168,17 @@ object EpubParser {
     resolveImage: (src: String, alt: String) -> String?,
     resolveHref: (href: String, label: String) -> String?
   ): List<DraftChapter> {
-    val bodyMatcher = Pattern.compile("<body[^>]*>(.*?)</body>", Pattern.CASE_INSENSITIVE or Pattern.DOTALL).matcher(html)
+    val bodyMatcher = BODY_PATTERN.matcher(html)
     val bodyRaw = if (bodyMatcher.find()) bodyMatcher.group(1) ?: html else html
 
     // Case 1: Multiple TOC entries targeting distinct fragment anchors inside this single XHTML file
     val fragmentEntries = tocEntries.filter { !it.fragment.isNullOrBlank() }
     val distinctFragments = fragmentEntries.distinctBy { it.fragment?.lowercase() }
     if (distinctFragments.size >= 2) {
+      val anchorOffsets = indexAnchorTagStarts(bodyRaw)
       val located = distinctFragments.mapNotNull { entry ->
-        val pos = findAnchorTagStart(bodyRaw, entry.fragment!!)
-        if (pos >= 0) pos to entry else null
+        val pos = anchorOffsets[entry.fragment!!.lowercase()]
+        if (pos != null && pos >= 0) pos to entry else null
       }.sortedBy { it.first }
 
       val uniqueLocated = mutableListOf<Pair<Int, TocEntry>>()
@@ -1135,11 +1195,11 @@ object EpubParser {
         if (firstAnchorPos > 0) {
           val preRaw = bodyRaw.substring(0, firstAnchorPos)
           val preClean = cleanHtmlBodyFragment(preRaw, resolveImage, resolveHref)
-          val preCompact = preClean.replace(Regex("\\s+"), "")
+          val preCompact = preClean.replace(WHITESPACE_REGEX, "")
           val fileLevelTitle = tocEntries.firstOrNull { it.fragment.isNullOrBlank() }?.title
-          val isJustRepeatedHeader = preCompact.equals(bookTitle.replace(Regex("\\s+"), ""), ignoreCase = true) ||
-            preCompact.equals(firstAnchorTitle.replace(Regex("\\s+"), ""), ignoreCase = true) ||
-            (fileLevelTitle != null && preCompact.equals(fileLevelTitle.replace(Regex("\\s+"), ""), ignoreCase = true))
+          val isJustRepeatedHeader = preCompact.equals(bookTitle.replace(WHITESPACE_REGEX, ""), ignoreCase = true) ||
+            preCompact.equals(firstAnchorTitle.replace(WHITESPACE_REGEX, ""), ignoreCase = true) ||
+            (fileLevelTitle != null && preCompact.equals(fileLevelTitle.replace(WHITESPACE_REGEX, ""), ignoreCase = true))
 
           if (preClean.isNotBlank() &&
             !isJustRepeatedHeader &&
@@ -1231,13 +1291,26 @@ object EpubParser {
     return ids
   }
 
-  private fun findAnchorTagStart(bodyHtml: String, fragmentId: String): Int {
-    val escaped = Pattern.quote(fragmentId)
-    val matcher = Pattern.compile(
-      "<[a-zA-Z0-9:_-]+\\b[^>]*?\\b(?:id|name)\\s*=\\s*[\"']$escaped[\"'][^>]*>",
-      Pattern.CASE_INSENSITIVE or Pattern.DOTALL
-    ).matcher(bodyHtml)
-    return if (matcher.find()) matcher.start() else -1
+  internal fun indexAnchorTagStarts(bodyHtml: String): Map<String, Int> {
+    val offsets = HashMap<String, Int>()
+    val tagMatcher = OPENING_TAG_PATTERN.matcher(bodyHtml)
+    while (tagMatcher.find()) {
+      val tagStart = tagMatcher.start()
+      val tagText = tagMatcher.group()
+      if (tagText.indexOf("id", ignoreCase = true) < 0 &&
+        tagText.indexOf("name", ignoreCase = true) < 0
+      ) {
+        continue
+      }
+      val attrMatcher = ANCHOR_ATTR_PATTERN.matcher(tagText)
+      while (attrMatcher.find()) {
+        val id = attrMatcher.group(1)?.lowercase() ?: continue
+        if (id.isNotEmpty()) {
+          offsets.putIfAbsent(id, tagStart)
+        }
+      }
+    }
+    return offsets
   }
 
   private fun cleanHtmlBodyFragment(
@@ -1246,9 +1319,9 @@ object EpubParser {
     resolveHref: (href: String, label: String) -> String?
   ): String {
     var bodyRaw = unwrapCdata(fragmentRaw)
-      .replace(Regex("(?is)<script[^>]*>.*?</script>"), "")
-      .replace(Regex("(?is)<style[^>]*>.*?</style>"), "")
-      .replace(Regex("(?is)<!--.*?-->"), "")
+      .replace(SCRIPT_TAG_REGEX, "")
+      .replace(STYLE_TAG_REGEX, "")
+      .replace(HTML_COMMENT_REGEX, "")
 
     val placeholderPrefix = "\uE000RLM_${UUID.randomUUID().toString().replace("-", "")}_"
     val trustedMarkers = mutableListOf<String>()
@@ -1290,7 +1363,7 @@ object EpubParser {
     // Also handle bare <a href="...">label</a><br/> sequences used by older EPUB 2 TOC pages
     val anchorCount = STANDALONE_ANCHOR_REGEX.findAll(bodyRaw).count()
     if (anchorCount >= 3) {
-      bodyRaw = Regex("(?is)<a\\b([^>]*)>(.*?)</a>(?=\\s*(?:<br\\s*/?>|\\r?\\n|$))").replace(bodyRaw) { match ->
+      bodyRaw = BARE_TOC_ANCHOR_REGEX.replace(bodyRaw) { match ->
         val attrs = match.groupValues[1]
         val inner = match.groupValues[2]
         val href = extractAttr(attrs, "href")
@@ -1302,13 +1375,13 @@ object EpubParser {
     }
 
     val formatted = bodyRaw
-      .replace(Regex("(?i)<br\\s*/?>"), "\n")
-      .replace(Regex("(?i)</p>"), "\n\n")
-      .replace(Regex("(?i)</div>"), "\n")
-      .replace(Regex("(?i)</li>"), "\n")
-      .replace(Regex("(?i)</figure>"), "\n\n")
-      .replace(Regex("(?i)</figcaption>"), "\n\n")
-      .replace(Regex("(?i)</h[1-6]>"), "\n\n")
+      .replace(BR_TAG_REGEX, "\n")
+      .replace(CLOSE_P_TAG_REGEX, "\n\n")
+      .replace(CLOSE_DIV_TAG_REGEX, "\n")
+      .replace(CLOSE_LI_TAG_REGEX, "\n")
+      .replace(CLOSE_FIGURE_TAG_REGEX, "\n\n")
+      .replace(CLOSE_FIGCAPTION_TAG_REGEX, "\n\n")
+      .replace(CLOSE_HEADING_TAG_REGEX, "\n\n")
 
     val unescaped = htmlUnescape(stripTags(formatted))
     var safeText = ChapterContentEngine.neutralizeControlMarkers(unescaped)
@@ -1340,7 +1413,7 @@ object EpubParser {
     nextImagePageIndex: () -> Int
   ): TitleResolution {
     // 1. <h1> .. <h6> heading inside body
-    val headingMatcher = Pattern.compile("<h[1-6][^>]*>(.*?)</h[1-6]>", Pattern.CASE_INSENSITIVE or Pattern.DOTALL).matcher(bodyRaw)
+    val headingMatcher = HEADING_TAG_PATTERN.matcher(bodyRaw)
     if (headingMatcher.find()) {
       val h = normalizeWhitespace(htmlUnescape(stripTags(unwrapCdata(headingMatcher.group(1) ?: ""))))
       if (h.isNotBlank() && h.length <= 70 && !isGenericPlaceholderTitle(h)) {
@@ -1349,10 +1422,7 @@ object EpubParser {
     }
 
     // 2. Semantic title/chapter CSS class on <p>/<div>/<span>
-    val classHeadingMatcher = Pattern.compile(
-      "<(?:p|div|span)\\b[^>]*class\\s*=\\s*[\"'][^\"']*(?:title|chapter|heading|chap|biaoti|subtitle|part)[^\"']*[\"'][^>]*>(.*?)</(?:p|div|span)>",
-      Pattern.CASE_INSENSITIVE or Pattern.DOTALL
-    ).matcher(bodyRaw)
+    val classHeadingMatcher = CLASS_HEADING_PATTERN.matcher(bodyRaw)
     if (classHeadingMatcher.find()) {
       val ch = normalizeWhitespace(htmlUnescape(stripTags(unwrapCdata(classHeadingMatcher.group(1) ?: ""))))
       if (ch.isNotBlank() && ch.length <= 65 && !isGenericPlaceholderTitle(ch)) {
@@ -1395,7 +1465,7 @@ object EpubParser {
     }
 
     // 5. HTML <title> tag (skipping generic placeholders & filename-like stubs such as "part0001")
-    val titleMatcher = Pattern.compile("<title[^>]*>(.*?)</title>", Pattern.CASE_INSENSITIVE or Pattern.DOTALL).matcher(fullHtml)
+    val titleMatcher = TITLE_TAG_PATTERN.matcher(fullHtml)
     if (titleMatcher.find()) {
       val t = normalizeWhitespace(htmlUnescape(stripTags(unwrapCdata(titleMatcher.group(1) ?: ""))))
       if (t.isNotBlank() &&
@@ -1419,7 +1489,7 @@ object EpubParser {
 
     // 7. Honest fallback: compact snippet of opening text (or "正文 · N") — NEVER fabricate "第 N 章"!
     val snippet = firstLine
-      ?.replace(Regex("^[\\s　“\"‘'「『]+"), "")
+      ?.replace(SNIPPET_LEADING_PUNCT_REGEX, "")
       ?.take(16)
       ?.trim()
       ?.takeIf { it.length >= 2 }
@@ -1437,7 +1507,7 @@ object EpubParser {
     cleanText: String
   ): String? {
     val fileName = chapterZipPath.substringAfterLast('/').substringBeforeLast('.').lowercase()
-    val epubType = Regex("(?i)epub:type\\s*=\\s*[\"']([^\"']+)[\"']").find(bodyRaw)?.groupValues?.get(1)?.lowercase().orEmpty()
+    val epubType = EPUB_TYPE_ATTR_REGEX.find(bodyRaw)?.groupValues?.get(1)?.lowercase().orEmpty()
     val plain = ChapterContentEngine.stripImageMarkers(cleanText).trim()
 
     return when {
@@ -1477,23 +1547,23 @@ object EpubParser {
     )
     if (lower in genericSet) return true
     // Reject auto-generated file identifiers like "part0001", "text00012", "split_003", "ch01", "x001"
-    if (Regex("^(?:part|text|split|sec|section|xhtml|html|page|file|item|index|calibre)[_-]?\\d+(?:[_-]\\d+)?$").matches(lower)) {
+    if (GENERIC_FILENAME_TITLE_REGEX.matches(lower)) {
       return true
     }
     return false
   }
 
   private fun normalizeTitleKey(raw: String): String {
-    return raw.replace(Regex("[\\s·\\-—_:：、.．【】\\[\\]《》()（）]"), "").lowercase()
+    return raw.replace(TITLE_KEY_PUNCT_REGEX, "").lowercase()
   }
 
   private fun unwrapCdata(input: String): String {
     if (!input.contains("<![CDATA[")) return input
-    return Regex("(?s)<!\\[CDATA\\[(.*?)]]>").replace(input) { it.groupValues[1] }
+    return CDATA_REGEX.replace(input) { it.groupValues[1] }
   }
 
   private fun normalizeWhitespace(input: String): String {
-    return input.replace(Regex("\\s+"), " ").trim()
+    return input.replace(WHITESPACE_REGEX, " ").trim()
   }
 
   private fun readHeaderBytes(zis: ZipInputStream, dest: ByteArray): Int {
@@ -1600,9 +1670,13 @@ object EpubParser {
     }
   }
 
-  private fun extractAttr(attrs: String, name: String): String? {
-    val escapedName = Pattern.quote(name)
-    val matcher = Pattern.compile("(?:^|[\\s])$escapedName\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(attrs)
+  internal fun extractAttr(attrs: String, name: String): String? {
+    val key = name.lowercase()
+    val pattern = ATTR_PATTERN_CACHE.computeIfAbsent(key) {
+      val escapedName = Pattern.quote(name)
+      Pattern.compile("(?:^|[\\s])$escapedName\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE)
+    }
+    val matcher = pattern.matcher(attrs)
     return if (matcher.find()) matcher.group(1) else null
   }
 
@@ -1662,8 +1736,7 @@ object EpubParser {
 
   private fun decodeBytes(bytes: ByteArray): String {
     val utf8 = String(bytes, Charsets.UTF_8)
-    val charsetHint = Pattern.compile("encoding=[\"']([^\"']+)[\"']|charset=[\"']?([a-zA-Z0-9_-]+)", Pattern.CASE_INSENSITIVE)
-      .matcher(utf8.take(512))
+    val charsetHint = CHARSET_HINT_PATTERN.matcher(utf8.take(512))
     if (charsetHint.find()) {
       val name = charsetHint.group(1) ?: charsetHint.group(2)
       if (!name.isNullOrBlank() && !name.equals("utf-8", ignoreCase = true)) {
@@ -1678,42 +1751,69 @@ object EpubParser {
   }
 
   private fun stripTags(input: String): String {
-    return input.replace(Regex("<[^>]*>"), "")
+    if (input.indexOf('<') < 0) return input
+    return STRIP_TAGS_REGEX.replace(input, "")
   }
 
-  private fun htmlUnescape(input: String): String {
-    val named = input
-      .replace("&nbsp;", " ")
-      .replace("&ensp;", " ")
-      .replace("&emsp;", "　")
-      .replace("&thinsp;", " ")
-      .replace("&quot;", "\"")
-      .replace("&ldquo;", "“")
-      .replace("&rdquo;", "”")
-      .replace("&lsquo;", "‘")
-      .replace("&rsquo;", "’")
-      .replace("&apos;", "'")
-      .replace("&lt;", "<")
-      .replace("&gt;", ">")
-      .replace("&hellip;", "…")
-      .replace("&mdash;", "—")
-      .replace("&ndash;", "–")
-      .replace("&middot;", "·")
-      .replace("&bull;", "•")
-      .replace("&copy;", "©")
-      .replace("&deg;", "°")
-      .replace("&times;", "×")
-      .replace("&amp;", "&")
-
-    return Regex("&#(x?[0-9a-fA-F]+);").replace(named) { m ->
-      val raw = m.groupValues[1]
-      val codePoint = try {
-        if (raw.startsWith("x", ignoreCase = true)) raw.substring(1).toInt(16)
-        else raw.toInt(10)
-      } catch (_: Exception) {
-        -1
-      }
-      if (codePoint in 1..0x10FFFF) String(Character.toChars(codePoint)) else m.value
+  private fun parseNumericEntity(input: String, start: Int, end: Int): Int {
+    if (start >= end) return -1
+    var idx = start
+    val radix = if (input[idx] == 'x' || input[idx] == 'X') {
+      idx++
+      16
+    } else {
+      10
     }
+    if (idx >= end) return -1
+    var value = 0
+    while (idx < end) {
+      val digit = Character.digit(input[idx], radix)
+      if (digit < 0) return -1
+      value = value * radix + digit
+      if (value > 0x10FFFF) return -1
+      idx++
+    }
+    return value
+  }
+
+  internal fun htmlUnescape(input: String): String {
+    val firstAmp = input.indexOf('&')
+    if (firstAmp < 0) return input
+
+    val len = input.length
+    val sb = StringBuilder(len)
+    var i = 0
+    while (i < len) {
+      val amp = input.indexOf('&', i)
+      if (amp < 0) {
+        sb.append(input, i, len)
+        break
+      }
+      if (amp > i) {
+        sb.append(input, i, amp)
+      }
+      val semi = input.indexOf(';', amp + 1)
+      if (semi > amp + 1 && semi - amp <= 16) {
+        val bodyStart = amp + 1
+        if (input[bodyStart] == '#') {
+          val codePoint = parseNumericEntity(input, bodyStart + 1, semi)
+          if (codePoint in 1..0x10FFFF) {
+            sb.appendCodePoint(codePoint)
+            i = semi + 1
+            continue
+          }
+        } else {
+          val replacement = HTML_NAMED_ENTITIES[input.substring(bodyStart, semi)]
+          if (replacement != null) {
+            sb.append(replacement)
+            i = semi + 1
+            continue
+          }
+        }
+      }
+      sb.append('&')
+      i = amp + 1
+    }
+    return sb.toString()
   }
 }

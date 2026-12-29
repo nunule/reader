@@ -144,6 +144,13 @@ object TxtParser {
   private val DECORATIVE_TRAILING_REGEX = Regex("[☆★●◆◇■□▲△※·•\\-=*＝—~\\s]+$")
   private val OUTER_WRAPPER_REGEX = Regex("^(?:【(.+)】|\\[(.+)]|《(.+)》|「(.+)」|『(.+)』)$")
   private val TOC_HEADER_REGEX = Regex("^(?:目\\s*录|目\\s*錄|Contents|Table\\s+of\\s+Contents)$", RegexOption.IGNORE_CASE)
+  private val MARKDOWN_PREFIX_REGEX = Regex("^#{1,4}\\s+")
+  private val CHINESE_CORE_CHAPTER_REGEX = Regex("第\\s*$CN_NUM\\s*[章节節回话話]")
+  private val YEAR_PREFIX_REGEX = Regex("^\\d{4}年")
+  private val VOLUME_EXCLUSION_CHAPTER_REGEX = Regex("第\\s*$CN_NUM\\s*[章节節回集幕折话話讲講课課]")
+  private val TITLE_COMPARE_PUNCT_REGEX = Regex("[\\s·\\-—_:：、.．【】\\[\\]《》()（）]")
+  private val FILENAME_BRACKET_AUTHOR_REGEX = Regex("^《?([^》]+?)》?\\s*[（(]([^）)]+)[）)]$")
+  private val FILENAME_AUTHOR_TAG_REGEX = Regex("^《?([^》]+?)》?\\s*作者[:：]\\s*(.+)$")
 
   // Characters immediately after "第X章/回/节/卷/话" (with NO space) that indicate a normal sentence/compound word
   private const val COMPACT_PROSE_PARTICLES =
@@ -183,7 +190,6 @@ object TxtParser {
   private data class LineInfo(
     val startOffset: Int,
     val endOffset: Int,
-    val rawLine: String,
     val trimmed: String
   )
 
@@ -259,7 +265,7 @@ object TxtParser {
         val hasAnyRealBody = filtered.indices.any { idx ->
           val bStart = filtered[idx].endOffset
           val bEnd = if (idx + 1 < filtered.size) filtered[idx + 1].startOffset else text.length
-          bEnd > bStart && text.substring(bStart, bEnd).trim().isNotEmpty()
+          trimmedLength(text, bStart, bEnd) > 0
         }
 
         var pendingVolumePrefix: String? = null
@@ -267,7 +273,7 @@ object TxtParser {
           val cur = filtered[i]
           val bodyStart = cur.endOffset
           val bodyEnd = if (i + 1 < filtered.size) filtered[i + 1].startOffset else text.length
-          val body = if (bodyEnd > bodyStart) text.substring(bodyStart, bodyEnd).trim() else ""
+          val body = trimmedSubstring(text, bodyStart, bodyEnd)
 
           // If a volume header has no body text and is immediately followed by another chapter,
           // fold its title onto the next chapter so users never land on an empty placeholder page.
@@ -367,13 +373,13 @@ object TxtParser {
   private fun parseFilenameMetadata(filename: String): Pair<String, String> {
     val cleanName = filename.substringBeforeLast(".").trim().ifBlank { "未命名书籍" }
     // Handle "《书名》作者：xxx" or "书名（作者）"
-    val bracketAuthor = Regex("^《?([^》]+?)》?\\s*[（(]([^）)]+)[）)]$").find(cleanName)
+    val bracketAuthor = FILENAME_BRACKET_AUTHOR_REGEX.find(cleanName)
     if (bracketAuthor != null) {
       val t = bracketAuthor.groupValues[1].trim()
       val a = bracketAuthor.groupValues[2].trim().removePrefix("作者").removePrefix("：").removePrefix(":").trim()
       if (t.isNotBlank() && a.isNotBlank()) return t to a
     }
-    val authorTag = Regex("^《?([^》]+?)》?\\s*作者[:：]\\s*(.+)$").find(cleanName)
+    val authorTag = FILENAME_AUTHOR_TAG_REGEX.find(cleanName)
     if (authorTag != null) {
       val t = authorTag.groupValues[1].trim()
       val a = authorTag.groupValues[2].trim()
@@ -394,6 +400,24 @@ object TxtParser {
     return cleanName.removeSurrounding("《", "》").ifBlank { cleanName } to "佚名"
   }
 
+  private fun trimmedLength(text: String, start: Int, end: Int): Int {
+    var s = start
+    var e = end
+    if (e <= s) return 0
+    while (s < e && text[s].isWhitespace()) s++
+    while (e > s && text[e - 1].isWhitespace()) e--
+    return e - s
+  }
+
+  private fun trimmedSubstring(text: String, start: Int, end: Int): String {
+    var s = start
+    var e = end
+    if (e <= s) return ""
+    while (s < e && text[s].isWhitespace()) s++
+    while (e > s && text[e - 1].isWhitespace()) e--
+    return if (s < e) text.substring(s, e) else ""
+  }
+
   private fun indexLines(text: String): List<LineInfo> {
     val list = ArrayList<LineInfo>()
     var pos = 0
@@ -401,8 +425,7 @@ object TxtParser {
     while (pos <= len) {
       val nextNl = text.indexOf('\n', pos)
       val end = if (nextNl == -1) len else nextNl
-      val raw = text.substring(pos, end)
-      list.add(LineInfo(pos, end, raw, raw.trim()))
+      list.add(LineInfo(pos, end, trimmedSubstring(text, pos, end)))
       if (nextNl == -1) break
       pos = nextNl + 1
     }
@@ -432,7 +455,7 @@ object TxtParser {
 
   private fun formatDisplayTitle(trimmedLine: String): String {
     if (TIER1_MARKDOWN.matcher(trimmedLine).matches()) {
-      return trimmedLine.replace(Regex("^#{1,4}\\s+"), "").trim()
+      return trimmedLine.replace(MARKDOWN_PREFIX_REGEX, "").trim()
     }
     var s = trimmedLine
       .replace(DECORATIVE_LEADING_REGEX, "")
@@ -464,7 +487,7 @@ object TxtParser {
     }
 
     if (TIER1_MARKDOWN.matcher(trimmed).matches()) {
-      val content = trimmed.replace(Regex("^#{1,4}\\s+"), "").trim()
+      val content = trimmed.replace(MARKDOWN_PREFIX_REGEX, "").trim()
       if (content.isNotEmpty() && content.length <= 58) {
         return Classification(HeadingTier.TIER1_EXPLICIT, HeadingFamily.MARKDOWN)
       }
@@ -484,7 +507,7 @@ object TxtParser {
     if (TIER1_CHINESE_DI_CORE.matcher(cleaned).matches()) {
       if (hasSentencePunctuation) return Classification(HeadingTier.NONE, HeadingFamily.NONE)
       val isVol = VOLUME_ONLY_REGEX.matches(cleaned) &&
-        !Regex("第\\s*$CN_NUM\\s*[章节節回话話]").containsMatchIn(cleaned)
+        !CHINESE_CORE_CHAPTER_REGEX.containsMatchIn(cleaned)
       return Classification(
         HeadingTier.TIER1_EXPLICIT,
         if (isVol) HeadingFamily.CHINESE_VOLUME else HeadingFamily.CHINESE_CORE
@@ -623,7 +646,7 @@ object TxtParser {
       return true
     }
     // Reject year/date lines like "2024年3月1日..."
-    if (Regex("^\\d{4}年").containsMatchIn(line)) return true
+    if (YEAR_PREFIX_REGEX.containsMatchIn(line)) return true
     return false
   }
 
@@ -641,7 +664,7 @@ object TxtParser {
 
       val display = formatDisplayTitle(info.trimmed)
       val isVolOnly = VOLUME_ONLY_REGEX.matches(display) &&
-        !Regex("第\\s*$CN_NUM\\s*[章节節回集幕折话話讲講课課]").containsMatchIn(display)
+        !VOLUME_EXCLUSION_CHAPTER_REGEX.containsMatchIn(display)
 
       val match = CandidateMatch(
         lineIndex = i,
@@ -715,7 +738,7 @@ object TxtParser {
   }
 
   private fun normalizeTitleForCompare(title: String): String {
-    return title.replace(Regex("[\\s·\\-—_:：、.．【】\\[\\]《》()（）]"), "").lowercase()
+    return title.replace(TITLE_COMPARE_PUNCT_REGEX, "").lowercase()
   }
 
   /**
@@ -731,7 +754,7 @@ object TxtParser {
     val bodyLengths = IntArray(candidates.size) { i ->
       val start = candidates[i].endOffset
       val end = if (i + 1 < candidates.size) candidates[i + 1].startOffset else text.length
-      if (end > start) text.substring(start, end).trim().length else 0
+      trimmedLength(text, start, end)
     }
 
     // Check if there are real chapters with readable body text (>= 12 chars) in the book
@@ -785,10 +808,7 @@ object TxtParser {
       val cur = candidates[i]
       if (i + 1 < candidates.size) {
         val next = candidates[i + 1]
-        val between = if (next.startOffset > cur.endOffset) {
-          text.substring(cur.endOffset, next.startOffset).trim()
-        } else ""
-        if (between.length <= 2 &&
+        if (trimmedLength(text, cur.endOffset, next.startOffset) <= 2 &&
           normalizeTitleForCompare(cur.displayTitle) == normalizeTitleForCompare(next.displayTitle)
         ) {
           // Drop the empty duplicate preceding the real heading

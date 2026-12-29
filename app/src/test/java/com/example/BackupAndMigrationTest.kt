@@ -455,4 +455,99 @@ class BackupAndMigrationTest {
 
     assertEquals(RestoreMode.MERGE, chosenMode)
   }
+
+  @Test
+  fun `exportFullBackup writes manifest json as first zip entry and supports legacy manifest-last restore`() = runBlocking {
+    val dao = database.bookDao()
+    val bookId = dao.insertBook(
+      BookEntity(
+        title = "清单前置测试书",
+        author = "测试作者",
+        format = "TXT",
+        coverImageData = byteArrayOf(1, 2, 3, 4),
+        totalCharacters = 120
+      )
+    )
+    dao.insertChapters(
+      listOf(
+        ChapterEntity(bookId = bookId, chapterIndex = 0, title = "第一章", content = "正文内容一", characterCount = 5),
+        ChapterEntity(bookId = bookId, chapterIndex = 1, title = "第二章", content = "正文内容二", characterCount = 5)
+      )
+    )
+
+    val manifestFirstOut = ByteArrayOutputStream()
+    val exportResult = BackupManager.exportFullBackup(
+      context = context,
+      database = database,
+      settings = ReaderSettings(fontSizeSp = 19f),
+      profile = UserProfile(nickname = "前置测试"),
+      outputStream = manifestFirstOut
+    )
+    val manifestFirstBytes = manifestFirstOut.toByteArray()
+
+    // 1. First ZIP entry MUST be manifest.json
+    java.util.zip.ZipInputStream(ByteArrayInputStream(manifestFirstBytes)).use { zis ->
+      val firstEntry = zis.nextEntry
+      assertNotNull("Exported ZIP must have at least one entry", firstEntry)
+      assertEquals("manifest.json must be written as the first ZIP entry", "manifest.json", firstEntry!!.name)
+    }
+
+    // 2. Preview counts must match BackupExportResult
+    val preview = BackupManager.inspectBackup(ByteArrayInputStream(manifestFirstBytes))
+    assertEquals(exportResult.bookCount, preview.bookCount)
+    assertEquals(exportResult.chapterCount, preview.chapterCount)
+    assertEquals(exportResult.fontCount, preview.fontCount)
+    assertEquals(exportResult.epubImageCount, preview.epubImageCount)
+    assertEquals(exportResult.pdfBookCount, preview.pdfBookCount)
+    assertEquals(exportResult.hasWatermark, preview.hasWatermark)
+
+    // 3. Repackage the exact same entries with manifest.json placed LAST to verify legacy compatibility
+    val entries = linkedMapOf<String, ByteArray>()
+    java.util.zip.ZipInputStream(ByteArrayInputStream(manifestFirstBytes)).use { zis ->
+      var entry = zis.nextEntry
+      while (entry != null) {
+        if (!entry.isDirectory) {
+          entries[entry.name] = zis.readBytes()
+        }
+        zis.closeEntry()
+        entry = zis.nextEntry
+      }
+    }
+    val manifestLastOut = ByteArrayOutputStream()
+    ZipOutputStream(manifestLastOut).use { zos ->
+      entries.filterKeys { it != "manifest.json" }.forEach { (name, data) ->
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(data)
+        zos.closeEntry()
+      }
+      zos.putNextEntry(ZipEntry("manifest.json"))
+      zos.write(entries.getValue("manifest.json"))
+      zos.closeEntry()
+    }
+    val manifestLastBytes = manifestLastOut.toByteArray()
+
+    java.util.zip.ZipInputStream(ByteArrayInputStream(manifestLastBytes)).use { zis ->
+      val firstEntry = zis.nextEntry
+      assertNotNull(firstEntry)
+      assertFalse("Legacy fixture must not have manifest.json first", firstEntry!!.name == "manifest.json")
+    }
+
+    val legacyPreview = BackupManager.inspectBackup(ByteArrayInputStream(manifestLastBytes))
+    assertEquals(1, legacyPreview.bookCount)
+    assertEquals(2, legacyPreview.chapterCount)
+
+    // Wipe DB and verify legacy manifest-last archive still restores cleanly
+    dao.deleteAllChapters()
+    dao.deleteAllBooks()
+    val restoreResult = BackupManager.restoreFullBackup(
+      context = context,
+      database = database,
+      prefsManager = prefsManager,
+      inputStream = ByteArrayInputStream(manifestLastBytes),
+      mode = RestoreMode.REPLACE_ALL
+    )
+    assertEquals(1, restoreResult.restoredBooks)
+    assertEquals(2, restoreResult.restoredChapters)
+    assertEquals("清单前置测试书", dao.getAllBooksOnce().single().title)
+  }
 }

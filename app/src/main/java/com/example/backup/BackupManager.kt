@@ -138,6 +138,91 @@ object BackupManager {
     val epubImageArchiveMap = linkedMapOf<String, Pair<String, File>>() // absPath -> (archivePath, file)
     val pdfArchiveMap = linkedMapOf<String, Pair<String, File>>() // absPath -> (archivePath, file)
 
+    fun registerEpubImagePath(rawPath: String): String? {
+      val cleanPath = rawPath.substringBefore("?").trim()
+      val confined = ChapterContentEngine.resolveConfinedFile(cleanPath, epubImagesRoot)
+        ?: return null
+      val canonicalKey = confined.path
+      val existingMapping = epubImageArchiveMap[canonicalKey]
+      return if (existingMapping != null) {
+        "$EPUB_IMAGE_PORTABLE_PREFIX${existingMapping.first}"
+      } else if (confined.exists() && confined.isFile) {
+        val relUnderRoot = computeRelativePath(epubImagesRoot, confined)
+          ?: return null
+        val archivePath = "assets/epub_images/${relUnderRoot.trimStart('/')}"
+        epubImageArchiveMap[canonicalKey] = archivePath to confined
+        "$EPUB_IMAGE_PORTABLE_PREFIX$archivePath"
+      } else {
+        null
+      }
+    }
+
+    fun registerPdfPath(rawPdfPath: String): String? {
+      val cleanPath = rawPdfPath.substringBefore("?").trim()
+      val confined = ChapterContentEngine.resolveConfinedFile(cleanPath, pdfBooksRoot)
+        ?: return null
+      val canonicalKey = confined.path
+      val existingMapping = pdfArchiveMap[canonicalKey]
+      return if (existingMapping != null) {
+        "$EPUB_IMAGE_PORTABLE_PREFIX${existingMapping.first}"
+      } else if (confined.exists() && confined.isFile) {
+        val relUnderRoot = computeRelativePath(pdfBooksRoot, confined)
+          ?: return null
+        val archivePath = "assets/pdf_books/${relUnderRoot.trimStart('/')}"
+        pdfArchiveMap[canonicalKey] = archivePath to confined
+        "$EPUB_IMAGE_PORTABLE_PREFIX$archivePath"
+      } else {
+        null
+      }
+    }
+
+    // Precompute manifest metadata (counts & asset paths on disk) before writing ZIP entries
+    // so manifest.json can be written as the first entry for instant preview inspection.
+    val exportableFonts = mutableListOf<Triple<CustomFontEntry, File, Pair<String, String>>>()
+    val fontsJson = JSONArray()
+    settings.customFonts.forEach { font ->
+      val file = File(font.filePath)
+      if (file.exists() && file.isFile) {
+        val safeName = sanitizeFileName(file.name.ifBlank { "${font.id}.ttf" })
+        val archivePath = "assets/fonts/$safeName"
+        exportableFonts.add(Triple(font, file, safeName to archivePath))
+        fontsJson.put(
+          JSONObject().apply {
+            put("id", font.id)
+            put("displayName", font.displayName)
+            put("fileName", safeName)
+            put("archivePath", archivePath)
+          }
+        )
+      }
+    }
+    val exportedFontCount = exportableFonts.size
+
+    var watermarkFile: File? = null
+    var watermarkArchivePath: String? = null
+    val rawWatermarkPath = settings.customWatermarkPath?.substringBefore("?")?.trim()
+    if (!rawWatermarkPath.isNullOrEmpty()) {
+      val wmFile = File(rawWatermarkPath)
+      if (wmFile.exists() && wmFile.isFile) {
+        watermarkFile = wmFile
+        watermarkArchivePath = "assets/watermark_bg.jpg"
+      }
+    }
+
+    for (book in books) {
+      val chapters = dao.getChaptersForBookOnce(book.id)
+      totalChapterCount += chapters.size
+      for (chapter in chapters) {
+        val content = chapter.content
+        if (content.contains("[[IMG:")) {
+          ChapterContentEngine.rewriteImagePathsOrDrop(content, ::registerEpubImagePath)
+        }
+        if (content.contains("[[PDF:")) {
+          ChapterContentEngine.rewritePdfPathsOrDrop(content, ::registerPdfPath)
+        }
+      }
+    }
+
     ZipOutputStream(BufferedOutputStream(outputStream)).use { zos ->
       fun writeBytesEntry(entryName: String, bytes: ByteArray) {
         if (!writtenEntries.add(entryName)) return
@@ -155,7 +240,25 @@ object BackupManager {
         zos.closeEntry()
       }
 
-      // 1. Export books, covers, chapters, and discover all referenced EPUB inline images
+      // 0. Write manifest.json as the very first ZIP entry so inspectBackup finishes without scanning payloads
+      val manifestJson = JSONObject().apply {
+        put("app", APP_SIGNATURE)
+        put("schemaVersion", BACKUP_SCHEMA_VERSION)
+        put("dbVersion", 2)
+        put("exportedAt", exportedAt)
+        put("bookCount", books.size)
+        put("chapterCount", totalChapterCount)
+        put("bookmarkCount", bookmarks.size)
+        put("highlightCount", highlights.size)
+        put("sessionCount", sessions.size)
+        put("fontCount", exportedFontCount)
+        put("epubImageCount", epubImageArchiveMap.size)
+        put("pdfBookCount", pdfArchiveMap.size)
+        put("hasWatermark", watermarkArchivePath != null)
+      }
+      writeBytesEntry("manifest.json", manifestJson.toString(2).toByteArray(Charsets.UTF_8))
+
+      // 1. Export books, covers, chapters, and rewrite referenced EPUB inline images & PDFs
       val booksJson = JSONArray()
 
       for (book in books) {
@@ -166,46 +269,11 @@ object BackupManager {
         } else null
 
         val chapters = dao.getChaptersForBookOnce(book.id)
-        totalChapterCount += chapters.size
 
         val chaptersJson = JSONArray()
         for (chapter in chapters) {
-          val imgRewritten = ChapterContentEngine.rewriteImagePathsOrDrop(chapter.content) { rawPath ->
-            val cleanPath = rawPath.substringBefore("?").trim()
-            val confined = ChapterContentEngine.resolveConfinedFile(cleanPath, epubImagesRoot)
-              ?: return@rewriteImagePathsOrDrop null
-            val canonicalKey = confined.path
-            val existingMapping = epubImageArchiveMap[canonicalKey]
-            if (existingMapping != null) {
-              "$EPUB_IMAGE_PORTABLE_PREFIX${existingMapping.first}"
-            } else if (confined.exists() && confined.isFile) {
-              val relUnderRoot = computeRelativePath(epubImagesRoot, confined)
-                ?: return@rewriteImagePathsOrDrop null
-              val archivePath = "assets/epub_images/${relUnderRoot.trimStart('/')}"
-              epubImageArchiveMap[canonicalKey] = archivePath to confined
-              "$EPUB_IMAGE_PORTABLE_PREFIX$archivePath"
-            } else {
-              null
-            }
-          }
-          val portableContent = ChapterContentEngine.rewritePdfPathsOrDrop(imgRewritten) { rawPdfPath ->
-            val cleanPath = rawPdfPath.substringBefore("?").trim()
-            val confined = ChapterContentEngine.resolveConfinedFile(cleanPath, pdfBooksRoot)
-              ?: return@rewritePdfPathsOrDrop null
-            val canonicalKey = confined.path
-            val existingMapping = pdfArchiveMap[canonicalKey]
-            if (existingMapping != null) {
-              "$EPUB_IMAGE_PORTABLE_PREFIX${existingMapping.first}"
-            } else if (confined.exists() && confined.isFile) {
-              val relUnderRoot = computeRelativePath(pdfBooksRoot, confined)
-                ?: return@rewritePdfPathsOrDrop null
-              val archivePath = "assets/pdf_books/${relUnderRoot.trimStart('/')}"
-              pdfArchiveMap[canonicalKey] = archivePath to confined
-              "$EPUB_IMAGE_PORTABLE_PREFIX$archivePath"
-            } else {
-              null
-            }
-          }
+          val imgRewritten = ChapterContentEngine.rewriteImagePathsOrDrop(chapter.content, ::registerEpubImagePath)
+          val portableContent = ChapterContentEngine.rewritePdfPathsOrDrop(imgRewritten, ::registerPdfPath)
           chaptersJson.put(
             JSONObject().apply {
               put("chapterIndex", chapter.chapterIndex)
@@ -306,36 +374,12 @@ object BackupManager {
       }
       writeBytesEntry("library.json", libraryJson.toString().toByteArray(Charsets.UTF_8))
 
-      // 4. Export custom fonts & watermark image
-      val fontsJson = JSONArray()
-      var exportedFontCount = 0
-      settings.customFonts.forEach { font ->
-        val file = File(font.filePath)
-        if (file.exists() && file.isFile) {
-          val safeName = sanitizeFileName(file.name.ifBlank { "${font.id}.ttf" })
-          val archivePath = "assets/fonts/$safeName"
-          writeFileEntry(archivePath, file)
-          fontsJson.put(
-            JSONObject().apply {
-              put("id", font.id)
-              put("displayName", font.displayName)
-              put("fileName", safeName)
-              put("archivePath", archivePath)
-            }
-          )
-          exportedFontCount++
-        }
+      // 4. Write custom fonts & watermark image
+      exportableFonts.forEach { (_, file, paths) ->
+        writeFileEntry(paths.second, file)
       }
-
-      var watermarkArchivePath: String? = null
-      val rawWatermarkPath = settings.customWatermarkPath?.substringBefore("?")?.trim()
-      if (!rawWatermarkPath.isNullOrEmpty()) {
-        val wmFile = File(rawWatermarkPath)
-        if (wmFile.exists() && wmFile.isFile) {
-          val wmPath = "assets/watermark_bg.jpg"
-          writeFileEntry(wmPath, wmFile)
-          watermarkArchivePath = wmPath
-        }
+      if (watermarkFile != null && watermarkArchivePath != null) {
+        writeFileEntry(watermarkArchivePath, watermarkFile)
       }
 
       // 5. Export full UserProfile & ReaderSettings
@@ -412,24 +456,6 @@ object BackupManager {
         )
       }
       writeBytesEntry("preferences.json", preferencesJson.toString(2).toByteArray(Charsets.UTF_8))
-
-      // 6. Export manifest.json
-      val manifestJson = JSONObject().apply {
-        put("app", APP_SIGNATURE)
-        put("schemaVersion", BACKUP_SCHEMA_VERSION)
-        put("dbVersion", 2)
-        put("exportedAt", exportedAt)
-        put("bookCount", books.size)
-        put("chapterCount", totalChapterCount)
-        put("bookmarkCount", bookmarks.size)
-        put("highlightCount", highlights.size)
-        put("sessionCount", sessions.size)
-        put("fontCount", exportedFontCount)
-        put("epubImageCount", epubImageArchiveMap.size)
-        put("pdfBookCount", pdfArchiveMap.size)
-        put("hasWatermark", watermarkArchivePath != null)
-      }
-      writeBytesEntry("manifest.json", manifestJson.toString(2).toByteArray(Charsets.UTF_8))
     }
 
     return BackupExportResult(
@@ -437,9 +463,9 @@ object BackupManager {
       chapterCount = totalChapterCount,
       bookmarkCount = bookmarks.size,
       sessionCount = sessions.size,
-      fontCount = settings.customFonts.count { File(it.filePath).exists() },
+      fontCount = exportedFontCount,
       epubImageCount = epubImageArchiveMap.size,
-      hasWatermark = settings.customWatermarkPath?.substringBefore("?")?.let { File(it).exists() } == true,
+      hasWatermark = watermarkArchivePath != null,
       exportedAt = exportedAt,
       pdfBookCount = pdfArchiveMap.size,
       highlightCount = highlights.size
