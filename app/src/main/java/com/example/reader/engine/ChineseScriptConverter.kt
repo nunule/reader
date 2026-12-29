@@ -27,15 +27,15 @@ object ChineseScriptConverter {
       "么么发发头点这里里边间门开关电电话电脑机气体国爱学习写读书画语说说话讲谈论问问题题目目录页码线条点击触碰滑动翻页阅读览书架统计设置隐私密码锁定解锁备份恢复导入导出删除编辑修改名称分类组置顶收藏书签笔记划线批注复制搜索搜寻结果章节漫画条漫缩放亮度屏幕常亮全屏时间电量进度自动滚动速度热区预设繁体简体转换间距段落缩进字体字号字重行距边距主题护眼羊皮纸暗夜浅色深色对话高亮标记颜色选择选择确认取消关闭返回继续开始暂停停止"
   )
 
-  private val tradToSimpMap: Map<Char, Char> by lazy {
-    val map = HashMap<Char, Char>(4096)
+  private val tradToSimpTable: CharArray by lazy {
+    val table = CharArray(65536)
     for ((trad, simp) in PAIRS) {
       val len = minOf(trad.length, simp.length)
       for (i in 0 until len) {
         val t = trad[i]
         val s = simp[i]
-        if (t != s) {
-          map.putIfAbsent(t, s)
+        if (t != s && table[t.code] == '\u0000') {
+          table[t.code] = s
         }
       }
     }
@@ -68,19 +68,23 @@ object ChineseScriptConverter {
       '飛' to '飞', '馬' to '马', '魚' to '鱼',
       '鳥' to '鸟', '點' to '点', '龍' to '龙'
     )
-    extras.forEach { (k, v) -> map.putIfAbsent(k, v) }
-    map
+    extras.forEach { (k, v) ->
+      if (k != v && table[k.code] == '\u0000') {
+        table[k.code] = v
+      }
+    }
+    table
   }
 
-  private val simpToTradMap: Map<Char, Char> by lazy {
-    val map = HashMap<Char, Char>(4096)
+  private val simpToTradTable: CharArray by lazy {
+    val table = CharArray(65536)
     for ((trad, simp) in PAIRS) {
       val len = minOf(trad.length, simp.length)
       for (i in 0 until len) {
         val t = trad[i]
         val s = simp[i]
-        if (t != s) {
-          map.putIfAbsent(s, t)
+        if (t != s && table[s.code] == '\u0000') {
+          table[s.code] = t
         }
       }
     }
@@ -120,29 +124,28 @@ object ChineseScriptConverter {
       '转' to '轉',
       '换' to '換'
     )
-    preferred.forEach { (k, v) -> map[k] = v }
-    map
+    preferred.forEach { (k, v) ->
+      table[k.code] = if (k == v) '\u0000' else v
+    }
+    table
   }
 
   fun convert(text: String, mode: ChineseConversionMode): String {
     if (text.isEmpty() || mode == ChineseConversionMode.ORIGINAL) return text
-    val lookup = when (mode) {
+    val table = when (mode) {
       ChineseConversionMode.ORIGINAL -> return text
-      ChineseConversionMode.TO_SIMPLIFIED -> tradToSimpMap
-      ChineseConversionMode.TO_TRADITIONAL -> simpToTradMap
+      ChineseConversionMode.TO_SIMPLIFIED -> tradToSimpTable
+      ChineseConversionMode.TO_TRADITIONAL -> simpToTradTable
     }
-    var changed = false
-    val sb = StringBuilder(text.length)
+    var out: CharArray? = null
     for (i in text.indices) {
       val ch = text[i]
-      val mapped = lookup[ch]
-      if (mapped != null) {
-        sb.append(mapped)
-        changed = true
-      } else {
-        sb.append(ch)
+      val mapped = table[ch.code]
+      if (mapped != '\u0000') {
+        val arr = out ?: text.toCharArray().also { out = it }
+        arr[i] = mapped
       }
     }
-    return if (changed) sb.toString() else text
+    return if (out != null) String(out) else text
   }
 }
