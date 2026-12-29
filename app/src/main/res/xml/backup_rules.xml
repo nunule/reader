@@ -6,8 +6,12 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="sharedpref" path="privacy_lock_prefs.xml" />
+    <exclude domain="sharedpref" path="reader_life_prefs.xml" />
+    <exclude domain="database" path="readerlife_database" />
+    <exclude domain="database" path="readerlife_database-wal" />
+    <exclude domain="database" path="readerlife_database-shm" />
+    <exclude domain="file" path="epub_images" />
+    <exclude domain="file" path="pdf_books" />
+    <exclude domain="file" path="book_covers" />
 </full-backup-content>

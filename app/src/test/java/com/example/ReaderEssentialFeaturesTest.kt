@@ -25,6 +25,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -525,10 +526,16 @@ class ReaderEssentialFeaturesTest {
     composeTestRule.onNodeWithTag("privacy_lock_error").assertIsDisplayed()
     assertFalse(unlocked)
 
-    // Enter correct 4-digit PIN (auto-unlocks)
+    // Enter correct 4-digit PIN: must NOT auto-unlock before explicit confirmation
     listOf("1", "2", "3", "4").forEach { digit ->
       composeTestRule.onNodeWithTag("pin_key_$digit").performClick()
     }
+    composeTestRule.waitForIdle()
+    assertFalse("PIN must not auto-unlock without explicit confirmation", unlocked)
+
+    // Explicit confirm unlocks
+    composeTestRule.onNodeWithTag("pin_confirm_button").performClick()
+    composeTestRule.waitForIdle()
     assertTrue(unlocked)
   }
 
@@ -558,11 +565,14 @@ class ReaderEssentialFeaturesTest {
     composeTestRule.onNodeWithTag("nav_tab_stats").assertDoesNotExist()
     composeTestRule.onNodeWithTag("nav_tab_settings").assertDoesNotExist()
 
-    // Unlock with configured PIN -> overlay disappears and background tabs mount
+    // Unlock with configured PIN via explicit confirm -> overlay disappears and background tabs mount
     listOf("2", "4", "6", "8").forEach { digit ->
       composeTestRule.onNodeWithTag("pin_key_$digit").performClick()
     }
-    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pin_confirm_button").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("privacy_lock_overlay").fetchSemanticsNodes().isEmpty()
+    }
     composeTestRule.onNodeWithTag("privacy_lock_overlay").assertDoesNotExist()
     composeTestRule.onNodeWithTag("nav_tab_bookshelf").assertIsDisplayed()
   }
@@ -652,12 +662,19 @@ class ReaderEssentialFeaturesTest {
     composeTestRule.onNodeWithTag("privacy_lock_error").assertTextEquals("密码不正确，请重试")
     assertFalse(unlocked)
 
-    // Enter correct 4-digit PIN via hardware keyboard (mix of top-row and NumPad) -> unlocks
+    // Enter correct 4-digit PIN via hardware keyboard (mix of top-row and NumPad):
+    // must NOT auto-unlock before pressing Enter
     overlay.performKeyInput {
       pressKey(Key.One)
       pressKey(Key.NumPad2)
       pressKey(Key.Three)
       pressKey(Key.NumPad4)
+    }
+    composeTestRule.waitForIdle()
+    assertFalse("Hardware keyboard entry must require Enter to submit", unlocked)
+
+    overlay.performKeyInput {
+      pressKey(Key.Enter)
     }
     composeTestRule.waitForIdle()
     assertTrue(unlocked)

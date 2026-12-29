@@ -66,7 +66,10 @@ data class PrivacyLockConfig(
   val enabled: Boolean = false,
   val biometricEnabled: Boolean = true,
   val pinSalt: String = "",
-  val pinHash: String = ""
+  val pinHash: String = "",
+  val pinVersion: Int = PinSecurityManager.CURRENT_HASH_VERSION,
+  val failedPinAttempts: Int = 0,
+  val lockoutUntilMillis: Long = 0L
 ) {
   val hasPinConfigured: Boolean
     get() = pinSalt.isNotBlank() && pinHash.isNotBlank()
@@ -292,7 +295,13 @@ data class UserProfile(
 )
 
 class PreferencesManager(context: Context) {
-  private val prefs: SharedPreferences = context.getSharedPreferences("reader_life_prefs", Context.MODE_PRIVATE)
+  companion object {
+    const val READER_PREFS_NAME = "reader_life_prefs"
+    const val PRIVACY_LOCK_PREFS_NAME = "privacy_lock_prefs"
+  }
+
+  private val prefs: SharedPreferences = context.getSharedPreferences(READER_PREFS_NAME, Context.MODE_PRIVATE)
+  private val privacyLockPrefs: SharedPreferences = context.getSharedPreferences(PRIVACY_LOCK_PREFS_NAME, Context.MODE_PRIVATE)
 
   fun loadSettings(): ReaderSettings {
     val appThemeStr = prefs.getString("app_theme_mode", AppThemeMode.SYSTEM.name) ?: AppThemeMode.SYSTEM.name
@@ -417,21 +426,86 @@ class PreferencesManager(context: Context) {
   }
 
   fun loadPrivacyLockConfig(): PrivacyLockConfig {
+    migrateLegacyPrivacyLockPrefsIfNeeded()
+    val storedHash = privacyLockPrefs.getString("privacy_pin_hash", "") ?: ""
+    val defaultVersion = if (PinSecurityManager.isV2Hash(storedHash)) {
+      PinSecurityManager.CURRENT_HASH_VERSION
+    } else {
+      PinSecurityManager.LEGACY_HASH_VERSION
+    }
     return PrivacyLockConfig(
-      enabled = prefs.getBoolean("privacy_lock_enabled", false),
-      biometricEnabled = prefs.getBoolean("privacy_biometric_enabled", true),
-      pinSalt = prefs.getString("privacy_pin_salt", "") ?: "",
-      pinHash = prefs.getString("privacy_pin_hash", "") ?: ""
+      enabled = privacyLockPrefs.getBoolean("privacy_lock_enabled", false),
+      biometricEnabled = privacyLockPrefs.getBoolean("privacy_biometric_enabled", true),
+      pinSalt = privacyLockPrefs.getString("privacy_pin_salt", "") ?: "",
+      pinHash = storedHash,
+      pinVersion = privacyLockPrefs.getInt("privacy_pin_version", defaultVersion),
+      failedPinAttempts = privacyLockPrefs.getInt("privacy_failed_pin_attempts", 0).coerceAtLeast(0),
+      lockoutUntilMillis = privacyLockPrefs.getLong("privacy_lockout_until_millis", 0L).coerceAtLeast(0L)
     )
   }
 
   fun savePrivacyLockConfig(config: PrivacyLockConfig) {
-    prefs.edit()
+    val resolvedVersion = if (config.pinHash.isNotBlank()) {
+      if (PinSecurityManager.isV2Hash(config.pinHash)) {
+        PinSecurityManager.CURRENT_HASH_VERSION
+      } else {
+        config.pinVersion
+      }
+    } else {
+      PinSecurityManager.CURRENT_HASH_VERSION
+    }
+    privacyLockPrefs.edit()
       .putBoolean("privacy_lock_enabled", config.enabled)
       .putBoolean("privacy_biometric_enabled", config.biometricEnabled)
       .putString("privacy_pin_salt", config.pinSalt)
       .putString("privacy_pin_hash", config.pinHash)
+      .putInt("privacy_pin_version", resolvedVersion)
+      .putInt("privacy_failed_pin_attempts", config.failedPinAttempts.coerceAtLeast(0))
+      .putLong("privacy_lockout_until_millis", config.lockoutUntilMillis.coerceAtLeast(0L))
       .apply()
+    scrubLegacyPrivacyKeysFromGeneralPrefs()
+  }
+
+  private fun migrateLegacyPrivacyLockPrefsIfNeeded() {
+    val hasLegacyKeys = prefs.contains("privacy_lock_enabled") ||
+      prefs.contains("privacy_biometric_enabled") ||
+      prefs.contains("privacy_pin_salt") ||
+      prefs.contains("privacy_pin_hash")
+    if (!hasLegacyKeys) return
+
+    if (!privacyLockPrefs.contains("privacy_lock_enabled") && !privacyLockPrefs.contains("privacy_pin_hash")) {
+      val legacyHash = prefs.getString("privacy_pin_hash", "") ?: ""
+      val legacyVersion = if (PinSecurityManager.isV2Hash(legacyHash)) {
+        PinSecurityManager.CURRENT_HASH_VERSION
+      } else {
+        PinSecurityManager.LEGACY_HASH_VERSION
+      }
+      privacyLockPrefs.edit()
+        .putBoolean("privacy_lock_enabled", prefs.getBoolean("privacy_lock_enabled", false))
+        .putBoolean("privacy_biometric_enabled", prefs.getBoolean("privacy_biometric_enabled", true))
+        .putString("privacy_pin_salt", prefs.getString("privacy_pin_salt", "") ?: "")
+        .putString("privacy_pin_hash", legacyHash)
+        .putInt("privacy_pin_version", legacyVersion)
+        .putInt("privacy_failed_pin_attempts", 0)
+        .putLong("privacy_lockout_until_millis", 0L)
+        .apply()
+    }
+    scrubLegacyPrivacyKeysFromGeneralPrefs()
+  }
+
+  private fun scrubLegacyPrivacyKeysFromGeneralPrefs() {
+    if (prefs.contains("privacy_lock_enabled") ||
+      prefs.contains("privacy_biometric_enabled") ||
+      prefs.contains("privacy_pin_salt") ||
+      prefs.contains("privacy_pin_hash")
+    ) {
+      prefs.edit()
+        .remove("privacy_lock_enabled")
+        .remove("privacy_biometric_enabled")
+        .remove("privacy_pin_salt")
+        .remove("privacy_pin_hash")
+        .apply()
+    }
   }
 
   fun loadProfile(): UserProfile {
