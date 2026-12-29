@@ -7,11 +7,14 @@ import androidx.compose.ui.text.TextStyle
 import com.example.reader.engine.PagePaginator
 import com.example.reader.engine.ReaderPage
 import com.example.reader.engine.StyledReaderBlock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Immutable layout metrics that determine exact pagination output.
@@ -119,62 +122,97 @@ internal class PagedPaginationCoordinator(
     { path -> EpubImageCache.getCachedAspectRatioOrDefault(path) },
   private val onPaginateCompute: ((ChapterPaginationKey) -> Unit)? = null
 ) {
+  private val inFlight = ConcurrentHashMap<ChapterPaginationKey, CompletableDeferred<List<ReaderPage>>>()
+
   fun getCached(key: ChapterPaginationKey): List<ReaderPage>? = cache.get(key)
 
   suspend fun paginateChapter(
     key: ChapterPaginationKey,
     textMeasurer: TextMeasurer
   ): List<ReaderPage> {
-    cache.get(key)?.let { return it }
-    currentCoroutineContext().ensureActive()
-
-    val blocks = key.styledBlocks
-    if (blocks != null) {
-      val imagePaths = blocks.mapNotNull { (it as? StyledReaderBlock.Image)?.imagePath }
-      if (imagePaths.isNotEmpty()) {
-        preloadImageRatios(imagePaths, ioDispatcher)
-      }
-    }
-
-    currentCoroutineContext().ensureActive()
-
-    val pages = withContext(computeDispatcher) {
+    while (true) {
+      cache.get(key)?.let { return it }
       currentCoroutineContext().ensureActive()
-      onPaginateCompute?.invoke(key)
-      val m = key.metrics
-      if (blocks != null) {
-        PagePaginator.paginateRich(
-          title = key.title,
-          blocks = blocks,
-          titleStyle = m.titleStyle,
-          bodyStyle = m.bodyStyle,
-          textMeasurer = textMeasurer,
-          maxWidthPx = m.maxWidthPx,
-          maxHeightPx = m.maxHeightPx,
-          titleBottomSpacingPx = m.titleBottomSpacingPx,
-          imageVerticalPaddingPx = m.imageVerticalPaddingPx,
-          captionReservePx = m.captionReservePx,
-          linkRowHeightPx = m.linkRowHeightPx,
-          paragraphSpacingPx = m.paragraphSpacingPx,
-          imageAspectRatioProvider = aspectRatioLookup
-        )
-      } else {
-        PagePaginator.paginate(
-          title = key.title,
-          content = key.renderedContent ?: AnnotatedString(""),
-          titleStyle = m.titleStyle,
-          bodyStyle = m.bodyStyle,
-          textMeasurer = textMeasurer,
-          maxWidthPx = m.maxWidthPx,
-          maxHeightPx = m.maxHeightPx,
-          titleBottomSpacingPx = m.titleBottomSpacingPx
-        )
+
+      val newDeferred = CompletableDeferred<List<ReaderPage>>()
+      val existing = inFlight.putIfAbsent(key, newDeferred)
+      if (existing != null) {
+        try {
+          return existing.await()
+        } catch (_: CancellationException) {
+          // Propagate cancellation if this caller was cancelled; otherwise the owning caller
+          // was cancelled before finishing, so re-check cache or take over computation.
+          currentCoroutineContext().ensureActive()
+          continue
+        }
+      }
+
+      try {
+        val blocks = key.styledBlocks
+        if (blocks != null) {
+          val imagePaths = blocks.mapNotNull { (it as? StyledReaderBlock.Image)?.imagePath }
+          if (imagePaths.isNotEmpty()) {
+            preloadImageRatios(imagePaths, ioDispatcher)
+          }
+        }
+
+        currentCoroutineContext().ensureActive()
+
+        val pages = withContext(computeDispatcher) {
+          currentCoroutineContext().ensureActive()
+          onPaginateCompute?.invoke(key)
+          val m = key.metrics
+          val computed = if (blocks != null) {
+            PagePaginator.paginateRich(
+              title = key.title,
+              blocks = blocks,
+              titleStyle = m.titleStyle,
+              bodyStyle = m.bodyStyle,
+              textMeasurer = textMeasurer,
+              maxWidthPx = m.maxWidthPx,
+              maxHeightPx = m.maxHeightPx,
+              titleBottomSpacingPx = m.titleBottomSpacingPx,
+              imageVerticalPaddingPx = m.imageVerticalPaddingPx,
+              captionReservePx = m.captionReservePx,
+              linkRowHeightPx = m.linkRowHeightPx,
+              paragraphSpacingPx = m.paragraphSpacingPx,
+              imageAspectRatioProvider = aspectRatioLookup
+            )
+          } else {
+            PagePaginator.paginate(
+              title = key.title,
+              content = key.renderedContent ?: AnnotatedString(""),
+              titleStyle = m.titleStyle,
+              bodyStyle = m.bodyStyle,
+              textMeasurer = textMeasurer,
+              maxWidthPx = m.maxWidthPx,
+              maxHeightPx = m.maxHeightPx,
+              titleBottomSpacingPx = m.titleBottomSpacingPx
+            )
+          }
+          // Cache immediately once computed so concurrent or subsequent turns reuse the pages
+          // even if this caller's coroutine was cancelled while pagination was running.
+          cache.put(key, computed)
+          computed
+        }
+
+        inFlight.remove(key, newDeferred)
+        newDeferred.complete(pages)
+        currentCoroutineContext().ensureActive()
+        return pages
+      } catch (t: Throwable) {
+        inFlight.remove(key, newDeferred)
+        val cached = cache.get(key)
+        if (cached != null) {
+          newDeferred.complete(cached)
+        } else {
+          newDeferred.completeExceptionally(t)
+        }
+        throw t
+      } finally {
+        inFlight.remove(key, newDeferred)
       }
     }
-
-    currentCoroutineContext().ensureActive()
-    cache.put(key, pages)
-    return pages
   }
 }
 
