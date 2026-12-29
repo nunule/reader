@@ -26,3 +26,19 @@ data class ChapterEntity(
   val content: String,
   val characterCount: Int = content.length
 )
+
+data class ChapterSummary(
+  val id: Long = 0,
+  val bookId: Long,
+  val chapterIndex: Int,
+  val title: String,
+  val characterCount: Int = 0
+)
+
+fun ChapterEntity.toSummary(): ChapterSummary = ChapterSummary(
+  id = id,
+  bookId = bookId,
+  chapterIndex = chapterIndex,
+  title = title,
+  characterCount = characterCount
+)

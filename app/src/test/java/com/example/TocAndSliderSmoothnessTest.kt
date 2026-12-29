@@ -518,12 +518,12 @@ class TocAndSliderSmoothnessTest {
   @Test
   fun `toc sheet renders spacious layout pill tabs reverse toggle and fast scrollbar`() {
     val sampleChapters = (1..30).map { idx ->
-      com.example.data.ChapterEntity(
+      com.example.data.ChapterSummary(
         id = idx.toLong(),
         bookId = 1L,
         chapterIndex = idx - 1,
         title = "第${idx}章 测试章节",
-        content = "正文内容"
+        characterCount = 4
       )
     }
     var selectedChapter = -1

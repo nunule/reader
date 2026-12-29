@@ -64,7 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.BookEntity
+import com.example.data.BookSummary
 import com.example.data.ReadingSessionEntity
 import com.example.ui.theme.BrandCoral
 import com.example.ui.theme.PlusJakartaSansFontFamily
@@ -460,10 +460,10 @@ fun ModernHeroStatsCard(
   }
   val pixelStyle = isPixelStyle
   val primaryColor = MaterialTheme.colorScheme.primary
-  val trackColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
+  val trackColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
   val heroBg = if (pixelStyle) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
   val heroTitleColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-  val heroSubColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+  val heroSubColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
 
   Card(
     modifier = Modifier.fillMaxWidth(),
@@ -583,7 +583,7 @@ fun ModernBarChart(
   val pixelStyle = isPixelStyle
   val primaryColor = MaterialTheme.colorScheme.primary
   val highlightColor = if (pixelStyle) MaterialTheme.colorScheme.tertiary else BrandCoral
-  val neutralColor = MaterialTheme.colorScheme.surfaceVariant
+  val neutralColor = MaterialTheme.colorScheme.outline
   val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
   val textColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
 
@@ -801,7 +801,7 @@ data class AggregatedStats(
 fun calculateStats(
   sessions: List<ReadingSessionEntity>,
   period: StatsPeriod,
-  allBooks: List<BookEntity>,
+  allBooks: List<BookSummary>,
   chapterCounts: Map<Long, Int>
 ): AggregatedStats {
   val now = Calendar.getInstance()

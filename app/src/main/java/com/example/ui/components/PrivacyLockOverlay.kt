@@ -10,7 +10,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,16 +25,16 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -49,21 +50,38 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.example.preferences.PinSecurityManager
 import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.isPixelStyle
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -154,17 +172,57 @@ fun PrivacyLockOverlay(
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val biometricsAvailable = remember(context) { canUseSystemBiometrics(context) }
+  val overlayFocusRequester = remember { FocusRequester() }
   var enteredPin by remember { mutableStateOf("") }
   var errorHint by remember { mutableStateOf<String?>(null) }
+  var errorResetJob by remember { mutableStateOf<Job?>(null) }
   val shakeOffset = remember { Animatable(0f) }
 
+  fun clearError() {
+    errorResetJob?.cancel()
+    errorResetJob = null
+    errorHint = null
+  }
+
+  fun announceError(message: String) {
+    errorResetJob?.cancel()
+    if (errorHint == message) {
+      errorHint = null
+      errorResetJob = scope.launch {
+        withFrameNanos { }
+        errorHint = message
+      }
+    } else {
+      errorHint = message
+    }
+  }
+
   fun triggerShakeAndError(message: String) {
-    errorHint = message
+    announceError(message)
     enteredPin = ""
     scope.launch {
       listOf(-18f, 18f, -12f, 12f, -6f, 0f).forEach { target ->
         shakeOffset.animateTo(target, animationSpec = tween(42))
       }
+    }
+  }
+
+  fun appendDigit(digit: String) {
+    if (enteredPin.length < 6) {
+      clearError()
+      enteredPin += digit
+      // Auto-unlock smoothly when the entered 4..6 digit PIN matches
+      if (enteredPin.length in 4..6 && onVerifyPin(enteredPin)) {
+        enteredPin = ""
+        onUnlocked()
+      }
+    }
+  }
+
+  fun deleteLastDigit() {
+    if (enteredPin.isNotEmpty()) {
+      enteredPin = enteredPin.dropLast(1)
+      clearError()
     }
   }
 
@@ -174,7 +232,7 @@ fun PrivacyLockOverlay(
       return
     }
     if (onVerifyPin(enteredPin)) {
-      errorHint = null
+      clearError()
       enteredPin = ""
       onUnlocked()
     } else {
@@ -186,20 +244,24 @@ fun PrivacyLockOverlay(
     launchSystemBiometricPrompt(
       context = context,
       onAuthenticated = {
-        errorHint = null
+        clearError()
         enteredPin = ""
         onUnlocked()
       },
       onErrorOrCancel = { msg ->
-        if (!msg.isNullOrBlank()) errorHint = msg
+        if (!msg.isNullOrBlank()) announceError(msg)
+        runCatching { overlayFocusRequester.requestFocus() }
       }
     )
   }
 
-  // Automatically invoke native biometric prompt once when lock screen appears
+  // Automatically invoke native biometric prompt once when lock screen appears;
+  // otherwise request keyboard focus on the overlay container without fighting BiometricPrompt.
   LaunchedEffect(biometricEnabled, biometricsAvailable) {
     if (biometricEnabled && biometricsAvailable) {
       triggerBiometric()
+    } else {
+      overlayFocusRequester.requestFocus()
     }
   }
 
@@ -207,6 +269,37 @@ fun PrivacyLockOverlay(
     color = MaterialTheme.colorScheme.background,
     modifier = modifier
       .fillMaxSize()
+      .focusRequester(overlayFocusRequester)
+      .focusable()
+      .onPreviewKeyEvent { event ->
+        val digit = when (event.key) {
+          Key.Zero, Key.NumPad0 -> "0"
+          Key.One, Key.NumPad1 -> "1"
+          Key.Two, Key.NumPad2 -> "2"
+          Key.Three, Key.NumPad3 -> "3"
+          Key.Four, Key.NumPad4 -> "4"
+          Key.Five, Key.NumPad5 -> "5"
+          Key.Six, Key.NumPad6 -> "6"
+          Key.Seven, Key.NumPad7 -> "7"
+          Key.Eight, Key.NumPad8 -> "8"
+          Key.Nine, Key.NumPad9 -> "9"
+          else -> null
+        }
+        val isHandledKey = digit != null ||
+          event.key == Key.Backspace ||
+          event.key == Key.Enter ||
+          event.key == Key.NumPadEnter
+        if (!isHandledKey) return@onPreviewKeyEvent false
+        if (event.type != KeyEventType.KeyDown || event.nativeKeyEvent.repeatCount > 0) {
+          return@onPreviewKeyEvent true
+        }
+        when {
+          digit != null -> appendDigit(digit)
+          event.key == Key.Backspace -> deleteLastDigit()
+          event.key == Key.Enter || event.key == Key.NumPadEnter -> submitPin()
+        }
+        true
+      }
       .testTag("privacy_lock_overlay")
   ) {
     Column(
@@ -229,7 +322,7 @@ fun PrivacyLockOverlay(
         Surface(
           color = if (pixelStyle) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
           shape = CircleShape,
-          border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+          border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
           modifier = Modifier.size(64.dp)
         ) {
           Box(contentAlignment = Alignment.Center) {
@@ -273,7 +366,11 @@ fun PrivacyLockOverlay(
           verticalAlignment = Alignment.CenterVertically,
           modifier = Modifier
             .offset { IntOffset(shakeOffset.value.roundToInt(), 0) }
-            .testTag("privacy_pin_dots")
+            .clearAndSetSemantics {
+              testTag = "privacy_pin_dots"
+              contentDescription = "已输入 ${enteredPin.length} 位密码，需输入 4 到 6 位"
+              liveRegion = LiveRegionMode.Polite
+            }
         ) {
           val dotCount = maxOf(4, enteredPin.length).coerceAtMost(6)
           for (i in 0 until dotCount) {
@@ -282,9 +379,12 @@ fun PrivacyLockOverlay(
               modifier = Modifier
                 .size(14.dp)
                 .clip(CircleShape)
-                .background(
-                  if (filled) MaterialTheme.colorScheme.primary
-                  else MaterialTheme.colorScheme.outlineVariant
+                .then(
+                  if (filled) {
+                    Modifier.background(MaterialTheme.colorScheme.primary)
+                  } else {
+                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                  }
                 )
             )
           }
@@ -297,7 +397,9 @@ fun PrivacyLockOverlay(
           style = MaterialTheme.typography.labelMedium,
           color = MaterialTheme.colorScheme.error,
           textAlign = TextAlign.Center,
-          modifier = Modifier.testTag("privacy_lock_error")
+          modifier = Modifier
+            .semantics { liveRegion = LiveRegionMode.Assertive }
+            .testTag("privacy_lock_error")
         )
       }
 
@@ -321,17 +423,7 @@ fun PrivacyLockOverlay(
               PinKeyButton(
                 label = digit,
                 testTag = "pin_key_$digit",
-                onClick = {
-                  if (enteredPin.length < 6) {
-                    errorHint = null
-                    enteredPin += digit
-                    // Auto-unlock smoothly when the entered 4..6 digit PIN matches
-                    if (enteredPin.length in 4..6 && onVerifyPin(enteredPin)) {
-                      enteredPin = ""
-                      onUnlocked()
-                    }
-                  }
-                }
+                onClick = { appendDigit(digit) }
               )
             }
           }
@@ -385,25 +477,11 @@ fun PrivacyLockOverlay(
           PinKeyButton(
             label = "0",
             testTag = "pin_key_0",
-            onClick = {
-              if (enteredPin.length < 6) {
-                errorHint = null
-                enteredPin += "0"
-                if (enteredPin.length in 4..6 && onVerifyPin(enteredPin)) {
-                  enteredPin = ""
-                  onUnlocked()
-                }
-              }
-            }
+            onClick = { appendDigit("0") }
           )
 
           Surface(
-            onClick = {
-              if (enteredPin.isNotEmpty()) {
-                enteredPin = enteredPin.dropLast(1)
-                errorHint = null
-              }
-            },
+            onClick = { deleteLastDigit() },
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier
@@ -421,17 +499,25 @@ fun PrivacyLockOverlay(
           }
         }
 
-        if (biometricEnabled && biometricsAvailable && enteredPin.length >= 4) {
-          Spacer(modifier = Modifier.height(4.dp))
-          Button(
-            onClick = { submitPin() },
-            shape = CircleShape,
+        if (biometricEnabled && biometricsAvailable) {
+          Box(
             modifier = Modifier
-              .fillMaxWidth(0.65f)
-              .height(48.dp)
-              .testTag("pin_submit_button")
+              .fillMaxWidth()
+              .height(52.dp),
+            contentAlignment = Alignment.BottomCenter
           ) {
-            Text("验证密码", fontWeight = FontWeight.SemiBold)
+            if (enteredPin.length >= 4) {
+              Button(
+                onClick = { submitPin() },
+                shape = CircleShape,
+                modifier = Modifier
+                  .fillMaxWidth(0.65f)
+                  .height(48.dp)
+                  .testTag("pin_submit_button")
+              ) {
+                Text("验证密码", fontWeight = FontWeight.SemiBold)
+              }
+            }
           }
         }
       }
@@ -452,7 +538,7 @@ private fun PinKeyButton(
     onClick = onClick,
     shape = CircleShape,
     color = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
-    border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     modifier = Modifier
       .size(68.dp)
       .testTag(testTag)
@@ -477,73 +563,167 @@ fun PinSetupDialog(
   onDismiss: () -> Unit,
   onConfirmNewPin: (String) -> Unit
 ) {
+  Dialog(onDismissRequest = onDismiss) {
+    PinSetupDialogContent(
+      title = title,
+      requireOldPin = requireOldPin,
+      onVerifyOldPin = onVerifyOldPin,
+      onDismiss = onDismiss,
+      onConfirmNewPin = onConfirmNewPin
+    )
+  }
+}
+
+@Composable
+internal fun PinSetupDialogContent(
+  title: String,
+  requireOldPin: Boolean,
+  onVerifyOldPin: (String) -> Boolean,
+  onDismiss: () -> Unit,
+  onConfirmNewPin: (String) -> Unit
+) {
+  val scope = rememberCoroutineScope()
   var oldPin by remember { mutableStateOf("") }
   var newPin by remember { mutableStateOf("") }
   var confirmPin by remember { mutableStateOf("") }
   var errorText by remember { mutableStateOf<String?>(null) }
+  var errorResetJob by remember { mutableStateOf<Job?>(null) }
+  var oldPinError by remember { mutableStateOf(false) }
+  var newPinError by remember { mutableStateOf(false) }
+  var confirmPinError by remember { mutableStateOf(false) }
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
+  fun clearValidationError() {
+    errorResetJob?.cancel()
+    errorResetJob = null
+    errorText = null
+    oldPinError = false
+    newPinError = false
+    confirmPinError = false
+  }
+
+  fun announceValidationError(message: String) {
+    errorResetJob?.cancel()
+    if (errorText == message) {
+      errorText = null
+      errorResetJob = scope.launch {
+        withFrameNanos { }
+        errorText = message
+      }
+    } else {
+      errorText = message
+    }
+  }
+
+  fun validateAndSave() {
+    oldPinError = false
+    newPinError = false
+    confirmPinError = false
+    if (requireOldPin && !onVerifyOldPin(oldPin)) {
+      oldPinError = true
+      announceValidationError("当前密码不正确")
+      return
+    }
+    if (!PinSecurityManager.isValidPinFormat(newPin)) {
+      newPinError = true
+      announceValidationError("请输入 4 至 6 位纯数字密码")
+      return
+    }
+    if (newPin != confirmPin) {
+      confirmPinError = true
+      announceValidationError("两次输入的新密码不一致")
+      return
+    }
+    clearValidationError()
+    onConfirmNewPin(newPin)
+  }
+
+  Surface(
     shape = RoundedCornerShape(20.dp),
-    containerColor = MaterialTheme.colorScheme.surface,
-    title = {
+    color = MaterialTheme.colorScheme.surface,
+    tonalElevation = 6.dp,
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(
+      modifier = Modifier.padding(24.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
       Text(
         text = title,
+        style = MaterialTheme.typography.headlineSmall,
         fontWeight = FontWeight.SemiBold,
-        fontFamily = PlusJakartaSansFontFamily
+        fontFamily = PlusJakartaSansFontFamily,
+        color = MaterialTheme.colorScheme.onSurface
       )
-    },
-    text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-          text = "密码仅在本地加密保存，用于切回前台或启动时保护书架隐私。",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (requireOldPin) {
-          OutlinedTextField(
-            value = oldPin,
-            onValueChange = { value ->
-              oldPin = value.filter { it.isDigit() }.take(6)
-              errorText = null
-            },
-            label = { Text("当前数字密码") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("old_pin_input")
-          )
-        }
+      Text(
+        text = "密码仅在本地加密保存，用于切回前台或启动时保护书架隐私。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+      )
+      if (requireOldPin) {
         OutlinedTextField(
-          value = newPin,
+          value = oldPin,
           onValueChange = { value ->
-            newPin = value.filter { it.isDigit() }.take(6)
-            errorText = null
+            oldPin = value.filter { it.isDigit() }.take(6)
+            clearValidationError()
           },
-          label = { Text("新密码（4-6 位数字）") },
+          label = { Text("当前数字密码") },
           singleLine = true,
+          isError = oldPinError,
           visualTransformation = PasswordVisualTransformation(),
+          keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.NumberPassword,
+            imeAction = ImeAction.Next
+          ),
           shape = RoundedCornerShape(12.dp),
           modifier = Modifier
             .fillMaxWidth()
-            .testTag("new_pin_input")
+            .testTag("old_pin_input")
         )
-        OutlinedTextField(
-          value = confirmPin,
-          onValueChange = { value ->
-            confirmPin = value.filter { it.isDigit() }.take(6)
-            errorText = null
-          },
-          label = { Text("再次确认新密码") },
-          singleLine = true,
-          visualTransformation = PasswordVisualTransformation(),
-          shape = RoundedCornerShape(12.dp),
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("confirm_pin_input")
-        )
+      }
+      OutlinedTextField(
+        value = newPin,
+        onValueChange = { value ->
+          newPin = value.filter { it.isDigit() }.take(6)
+          clearValidationError()
+        },
+        label = { Text("新密码（4-6 位数字）") },
+        singleLine = true,
+        isError = newPinError,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(
+          keyboardType = KeyboardType.NumberPassword,
+          imeAction = ImeAction.Next
+        ),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("new_pin_input")
+      )
+      OutlinedTextField(
+        value = confirmPin,
+        onValueChange = { value ->
+          confirmPin = value.filter { it.isDigit() }.take(6)
+          clearValidationError()
+        },
+        label = { Text("再次确认新密码") },
+        singleLine = true,
+        isError = confirmPinError,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(
+          keyboardType = KeyboardType.NumberPassword,
+          imeAction = ImeAction.Done
+        ),
+        keyboardActions = KeyboardActions(onDone = { validateAndSave() }),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("confirm_pin_input")
+      )
+      Box(
+        modifier = Modifier
+          .semantics { liveRegion = LiveRegionMode.Assertive }
+          .testTag("pin_setup_error")
+      ) {
         if (!errorText.isNullOrBlank()) {
           Text(
             text = errorText!!,
@@ -552,36 +732,26 @@ fun PinSetupDialog(
           )
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          if (requireOldPin && !onVerifyOldPin(oldPin)) {
-            errorText = "当前密码不正确"
-            return@Button
-          }
-          if (!PinSecurityManager.isValidPinFormat(newPin)) {
-            errorText = "请输入 4 至 6 位纯数字密码"
-            return@Button
-          }
-          if (newPin != confirmPin) {
-            errorText = "两次输入的新密码不一致"
-            return@Button
-          }
-          onConfirmNewPin(newPin)
-        },
-        shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(
-          containerColor = MaterialTheme.colorScheme.primary,
-          contentColor = MaterialTheme.colorScheme.onPrimary
-        ),
-        modifier = Modifier.testTag("save_pin_button")
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(top = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically
       ) {
-        Text("保存密码")
+        TextButton(onClick = onDismiss) { Text("取消") }
+        Button(
+          onClick = { validateAndSave() },
+          shape = RoundedCornerShape(12.dp),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary
+          ),
+          modifier = Modifier.testTag("save_pin_button")
+        ) {
+          Text("保存密码")
+        }
       }
-    },
-    dismissButton = {
-      TextButton(onClick = onDismiss) { Text("取消") }
     }
-  )
+  }
 }

@@ -23,6 +23,7 @@ import com.example.preferences.SYSTEM_FONT_ID
 import com.example.preferences.TapZonePreset
 import com.example.preferences.UserProfile
 import com.example.reader.engine.ChapterContentEngine
+import com.example.ui.components.BookCoverCache
 import com.example.ui.components.EpubImageCache
 import org.json.JSONArray
 import org.json.JSONObject
@@ -899,6 +900,7 @@ object BackupManager {
       CustomFontLoader.clearAll()
       EpubImageCache.clearAll()
       PdfPageBitmapCache.clearAll()
+      BookCoverCache.evictAll()
 
       return BackupRestoreResult(
         mode = mode,
