@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import com.example.ui.theme.isPixelStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -293,21 +294,18 @@ fun EditableRangeSlider(
           onValueChangeFinished?.invoke()
         },
         valueRange = minValue..effectiveMax,
-        colors = SliderDefaults.colors(
-          thumbColor = accentColor,
-          activeTrackColor = accentColor,
-          inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-        ),
+        colors = ReaderControlDefaults.sliderColors(accentColor = accentColor),
         modifier = Modifier
           .weight(1f)
           .testTag("${testTagPrefix}_slider")
       )
 
+      val pixelStyle = isPixelStyle
       // Clickable Max chip on the right side of the slider
       Box(
         modifier = Modifier
           .minimumInteractiveComponentSize()
-          .clip(RoundedCornerShape(10.dp))
+          .clip(if (pixelStyle) CircleShape else RoundedCornerShape(10.dp))
           .clickable {
             if (editMode == SliderEditMode.EDIT_MAX) {
               editMode = SliderEditMode.NONE
@@ -321,16 +319,28 @@ fun EditableRangeSlider(
         contentAlignment = Alignment.Center
       ) {
         Surface(
-          color = if (editMode == SliderEditMode.EDIT_MAX) {
-            accentColor.copy(alpha = 0.16f)
+          color = if (pixelStyle) {
+            if (editMode == SliderEditMode.EDIT_MAX) {
+              MaterialTheme.colorScheme.secondaryContainer
+            } else {
+              MaterialTheme.colorScheme.surfaceContainerHigh
+            }
           } else {
-            MaterialTheme.colorScheme.surfaceVariant
+            if (editMode == SliderEditMode.EDIT_MAX) {
+              accentColor.copy(alpha = 0.16f)
+            } else {
+              MaterialTheme.colorScheme.surfaceVariant
+            }
           },
-          shape = RoundedCornerShape(9.dp),
-          border = BorderStroke(
-            width = if (editMode == SliderEditMode.EDIT_MAX) 1.dp else 0.5.dp,
-            color = if (editMode == SliderEditMode.EDIT_MAX) accentColor else MaterialTheme.colorScheme.outlineVariant
-          )
+          shape = if (pixelStyle) CircleShape else RoundedCornerShape(9.dp),
+          border = if (pixelStyle) {
+            null
+          } else {
+            BorderStroke(
+              width = if (editMode == SliderEditMode.EDIT_MAX) 1.dp else 0.5.dp,
+              color = if (editMode == SliderEditMode.EDIT_MAX) accentColor else MaterialTheme.colorScheme.outlineVariant
+            )
+          }
         ) {
           Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -340,13 +350,21 @@ fun EditableRangeSlider(
               text = boundFormatter(effectiveMax),
               fontSize = 11.sp,
               fontWeight = FontWeight.SemiBold,
-              color = accentColor
+              color = if (pixelStyle && editMode == SliderEditMode.EDIT_MAX) {
+                MaterialTheme.colorScheme.onSecondaryContainer
+              } else {
+                accentColor
+              }
             )
             Spacer(modifier = Modifier.width(3.dp))
             Icon(
               imageVector = Icons.Default.Edit,
               contentDescription = "自定义${label}最大值",
-              tint = accentColor.copy(alpha = 0.8f),
+              tint = if (pixelStyle && editMode == SliderEditMode.EDIT_MAX) {
+                MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+              } else {
+                accentColor.copy(alpha = 0.8f)
+              },
               modifier = Modifier.size(11.dp)
             )
           }
@@ -355,6 +373,7 @@ fun EditableRangeSlider(
     }
 
     // Inline Expandable Custom Input Card (works smoothly inside BottomSheets & Settings screens)
+    val pixelStyleCard = isPixelStyle
     AnimatedVisibility(
       visible = editMode != SliderEditMode.NONE,
       enter = fadeIn() + expandVertically(),
@@ -365,9 +384,13 @@ fun EditableRangeSlider(
       val suffixDisplay = if (unitSuffix.isNotBlank()) " (${unitSuffix.trim()})" else ""
 
       Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.28f)),
+        color = if (pixelStyleCard) {
+          MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+          MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        },
+        shape = if (pixelStyleCard) RoundedCornerShape(16.dp) else RoundedCornerShape(14.dp),
+        border = if (pixelStyleCard) null else BorderStroke(1.dp, accentColor.copy(alpha = 0.28f)),
         modifier = Modifier
           .fillMaxWidth()
           .padding(top = 4.dp, bottom = 8.dp)
@@ -423,7 +446,7 @@ fun EditableRangeSlider(
             keyboardActions = KeyboardActions(
               onDone = { submitPrimaryAction() }
             ),
-            shape = RoundedCornerShape(12.dp),
+            shape = if (pixelStyleCard) RoundedCornerShape(16.dp) else RoundedCornerShape(12.dp),
             modifier = Modifier
               .fillMaxWidth()
               .semantics {
@@ -458,7 +481,7 @@ fun EditableRangeSlider(
                     editMode = SliderEditMode.NONE
                   }
                 },
-                shape = RoundedCornerShape(10.dp),
+                shape = if (pixelStyleCard) CircleShape else RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier.testTag("${testTagPrefix}_max_confirm_button")
               ) {
@@ -467,7 +490,7 @@ fun EditableRangeSlider(
 
               Button(
                 onClick = { submitPrimaryAction() },
-                shape = RoundedCornerShape(10.dp),
+                shape = if (pixelStyleCard) CircleShape else RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 colors = ButtonDefaults.buttonColors(
                   containerColor = accentColor,
@@ -481,7 +504,7 @@ fun EditableRangeSlider(
             } else {
               Button(
                 onClick = { submitPrimaryAction() },
-                shape = RoundedCornerShape(10.dp),
+                shape = if (pixelStyleCard) CircleShape else RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 colors = ButtonDefaults.buttonColors(
                   containerColor = accentColor,

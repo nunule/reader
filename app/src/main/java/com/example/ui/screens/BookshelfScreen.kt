@@ -120,6 +120,11 @@ import com.example.data.BookSummary
 import com.example.ui.components.BatchMoveGroupDialog
 import com.example.ui.components.BookCoverView
 import com.example.ui.components.EditBookMetadataDialog
+import com.example.ui.components.ReaderAlertDialog
+import com.example.ui.components.ReaderControlDefaults
+import com.example.ui.components.ReaderDialogButton
+import com.example.ui.components.ReaderDialogOutlinedButton
+import com.example.ui.components.ReaderDropdownMenu
 import com.example.ui.components.ShelfGroupManagerDialog
 import com.example.ui.theme.BrandCoral
 import com.example.ui.theme.PlusJakartaSansFontFamily
@@ -361,11 +366,10 @@ fun BookshelfScreen(
               ) {
                 Icon(Icons.Default.Sort, contentDescription = "排序筛选", tint = MaterialTheme.colorScheme.onSurface)
               }
-              DropdownMenu(
+              ReaderDropdownMenu(
                 expanded = sortMenuExpanded,
                 onDismissRequest = { sortMenuExpanded = false },
-                shape = RoundedCornerShape(14.dp),
-                containerColor = MaterialTheme.colorScheme.surface
+                appleShape = RoundedCornerShape(14.dp)
               ) {
                 Column(modifier = Modifier.selectableGroup()) {
                   SortMode.entries.forEach { mode ->
@@ -486,10 +490,13 @@ fun BookshelfScreen(
         }
 
         // Group / Author Filter Bar
-        val chipShape = if (pixelStyle) RoundedCornerShape(10.dp) else CircleShape
-        val selectedChipBg = if (pixelStyle) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primary
-        val selectedChipFg = if (pixelStyle) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimary
-        val unselectedChipBg = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceVariant
+        val chipShape = ReaderControlDefaults.filterChipShape(appleShape = CircleShape)
+        val filterChipColors = ReaderControlDefaults.filterChipColors(
+          appleContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+          appleLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+          appleSelectedContainerColor = MaterialTheme.colorScheme.primary,
+          appleSelectedLabelColor = MaterialTheme.colorScheme.onPrimary
+        )
 
         LazyRow(
           contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
@@ -526,13 +533,11 @@ fun BookshelfScreen(
                   )
                 },
                 shape = chipShape,
-                colors = FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = selectedChipBg,
-                  selectedLabelColor = selectedChipFg,
-                  containerColor = unselectedChipBg,
-                  labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
-                border = null
+                colors = filterChipColors,
+                border = ReaderControlDefaults.filterChipBorder(
+                  selected = isSelected,
+                  appleBorder = null
+                )
               )
             }
             item(key = "manage_groups") {
@@ -557,18 +562,17 @@ fun BookshelfScreen(
             }
           } else {
             item(key = "author_all") {
+              val isSelected = selectedAuthor == null
               FilterChip(
-                selected = selectedAuthor == null,
+                selected = isSelected,
                 onClick = { viewModel.setAuthorFilter(null) },
-                label = { Text("全部", fontSize = 12.sp, fontWeight = if (selectedAuthor == null) FontWeight.SemiBold else FontWeight.Normal) },
+                label = { Text("全部", fontSize = 12.sp, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
                 shape = chipShape,
-                colors = FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = selectedChipBg,
-                  selectedLabelColor = selectedChipFg,
-                  containerColor = unselectedChipBg,
-                  labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
-                border = null
+                colors = filterChipColors,
+                border = ReaderControlDefaults.filterChipBorder(
+                  selected = isSelected,
+                  appleBorder = null
+                )
               )
             }
             items(authors, key = { "author_$it" }) { author ->
@@ -578,13 +582,11 @@ fun BookshelfScreen(
                 onClick = { viewModel.setAuthorFilter(author) },
                 label = { Text(author, fontSize = 12.sp, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
                 shape = chipShape,
-                colors = FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = selectedChipBg,
-                  selectedLabelColor = selectedChipFg,
-                  containerColor = unselectedChipBg,
-                  labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
-                border = null
+                colors = filterChipColors,
+                border = ReaderControlDefaults.filterChipBorder(
+                  selected = isSelected,
+                  appleBorder = null
+                )
               )
             }
           }
@@ -882,16 +884,15 @@ fun BookshelfScreen(
 
   // Batch Delete Confirmation Dialog
   if (showBatchDeleteConfirm) {
-    AlertDialog(
+    ReaderAlertDialog(
       onDismissRequest = { showBatchDeleteConfirm = false },
-      shape = RoundedCornerShape(20.dp),
-      containerColor = MaterialTheme.colorScheme.surface,
+      appleShape = RoundedCornerShape(20.dp),
       title = { Text("确认移出书架", fontWeight = FontWeight.SemiBold) },
       text = {
         Text("确定要将选中的 ${selectedBookIds.size} 本书籍从书架移出吗？对应阅读进度、书签和划线笔记也将一并移除。")
       },
       confirmButton = {
-        Button(
+        ReaderDialogButton(
           onClick = {
             showBatchDeleteConfirm = false
             viewModel.batchDeleteSelectedBooks()
@@ -1059,6 +1060,8 @@ fun ModernBookGridItem(
   onDelete: () -> Unit
 ) {
   var menuExpanded by remember { mutableStateOf(false) }
+  val pixelStyle = isPixelStyle
+  val isPixelSelected = pixelStyle && isSelected
 
   val itemInteractionModifier = if (isSelectionMode) {
     Modifier.toggleable(
@@ -1076,6 +1079,16 @@ fun ModernBookGridItem(
   Column(
     modifier = Modifier
       .width(108.dp)
+      .then(
+        if (isPixelSelected) {
+          Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+        } else {
+          Modifier
+        }
+      )
       .then(itemInteractionModifier)
       .testTag("book_item_${book.id}")
   ) {
@@ -1131,10 +1144,17 @@ fun ModernBookGridItem(
             .padding(6.dp)
             .size(24.dp)
             .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.55f)),
+            .background(
+              if (pixelStyle) MaterialTheme.colorScheme.errorContainer else Color.Black.copy(alpha = 0.55f)
+            ),
           contentAlignment = Alignment.Center
         ) {
-          Icon(Icons.Default.Favorite, contentDescription = "已收藏", tint = BrandCoral, modifier = Modifier.size(14.dp))
+          Icon(
+            Icons.Default.Favorite,
+            contentDescription = "已收藏",
+            tint = if (pixelStyle) MaterialTheme.colorScheme.onErrorContainer else BrandCoral,
+            modifier = Modifier.size(14.dp)
+          )
         }
       }
 
@@ -1166,12 +1186,16 @@ fun ModernBookGridItem(
       text = book.title,
       style = MaterialTheme.typography.bodyMedium,
       fontWeight = FontWeight.Bold,
+      color = if (isPixelSelected) MaterialTheme.colorScheme.onSecondaryContainer else Color.Unspecified,
       maxLines = 1,
-      overflow = TextOverflow.Ellipsis
+      overflow = TextOverflow.Ellipsis,
+      modifier = if (isPixelSelected) Modifier.padding(horizontal = 6.dp) else Modifier
     )
 
     Row(
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .then(if (isPixelSelected) Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp) else Modifier),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1179,7 +1203,7 @@ fun ModernBookGridItem(
         Text(
           text = book.author,
           style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          color = if (isPixelSelected) MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis
         )
@@ -1187,7 +1211,7 @@ fun ModernBookGridItem(
           Text(
             text = "${(progress * 100).toInt()}%",
             fontSize = 10.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (isPixelSelected) MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.Medium,
             fontFamily = PlusJakartaSansFontFamily
           )
@@ -1204,11 +1228,10 @@ fun ModernBookGridItem(
               modifier = Modifier.size(18.dp)
             )
           }
-          DropdownMenu(
+          ReaderDropdownMenu(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
-            shape = RoundedCornerShape(14.dp),
-            containerColor = MaterialTheme.colorScheme.surface
+            appleShape = RoundedCornerShape(14.dp)
           ) {
             DropdownMenuItem(
               text = { Text(if (book.isPinned) "取消置顶" else "置顶书籍") },
@@ -1240,7 +1263,11 @@ fun ModernBookGridItem(
                 Icon(
                   if (book.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                   contentDescription = null,
-                  tint = if (book.isFavorite) BrandCoral else MaterialTheme.colorScheme.onSurface,
+                  tint = if (book.isFavorite) {
+                    if (pixelStyle) MaterialTheme.colorScheme.error else BrandCoral
+                  } else {
+                    MaterialTheme.colorScheme.onSurface
+                  },
                   modifier = Modifier.size(18.dp)
                 )
               },
@@ -1353,24 +1380,39 @@ fun ModernBookListItem(
       Spacer(modifier = Modifier.width(16.dp))
 
       Column(modifier = Modifier.weight(1f)) {
+        val isPixelSelected = isSelected && pixelStyle
+        val secondaryTextColor = if (isPixelSelected) {
+          MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.80f)
+        } else {
+          MaterialTheme.colorScheme.onSurfaceVariant
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
           Text(
             text = book.title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
+            color = if (isPixelSelected) MaterialTheme.colorScheme.onSecondaryContainer else Color.Unspecified,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
           )
           Surface(
-            color = if (pixelStyle) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+            color = when {
+              isPixelSelected -> MaterialTheme.colorScheme.primary
+              pixelStyle -> MaterialTheme.colorScheme.secondaryContainer
+              else -> MaterialTheme.colorScheme.surfaceVariant
+            },
             shape = CircleShape
           ) {
             Text(
               text = formatDisplayBadge(book.format),
               fontSize = 10.sp,
               fontWeight = FontWeight.Medium,
-              color = if (pixelStyle) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+              color = when {
+                isPixelSelected -> MaterialTheme.colorScheme.onPrimary
+                pixelStyle -> MaterialTheme.colorScheme.onSecondaryContainer
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+              },
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
             )
           }
@@ -1387,7 +1429,7 @@ fun ModernBookListItem(
             }
           },
           style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          color = secondaryTextColor,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis
         )
@@ -1398,14 +1440,14 @@ fun ModernBookListItem(
           Text(
             text = dateFormat.format(Date(book.lastReadAt)),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+            color = if (isPixelSelected) secondaryTextColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
           )
           if (book.totalCharacters > 0) {
-            Text(" · ", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f))
+            Text(" · ", color = if (isPixelSelected) secondaryTextColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f))
             Text(
               text = "${book.totalCharacters} 字",
               style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
+              color = secondaryTextColor
             )
           }
         }
@@ -1427,7 +1469,7 @@ fun ModernBookListItem(
             text = "${(progress * 100).toInt()}%",
             fontSize = 10.sp,
             fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = secondaryTextColor,
             fontFamily = PlusJakartaSansFontFamily
           )
         }
@@ -1456,10 +1498,10 @@ fun ModernBookListItem(
           IconButton(onClick = { menuExpanded = true }) {
             Icon(Icons.Default.MoreVert, contentDescription = "${book.title} 的更多操作", tint = MaterialTheme.colorScheme.onSurfaceVariant)
           }
-          DropdownMenu(
+          ReaderDropdownMenu(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
-            shape = RoundedCornerShape(16.dp)
+            appleShape = RoundedCornerShape(16.dp)
           ) {
             DropdownMenuItem(
               text = { Text(if (book.isPinned) "取消置顶" else "置顶书籍") },
@@ -1491,7 +1533,11 @@ fun ModernBookListItem(
                 Icon(
                   if (book.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                   contentDescription = null,
-                  tint = if (book.isFavorite) BrandCoral else MaterialTheme.colorScheme.onSurface
+                  tint = if (book.isFavorite) {
+                    if (pixelStyle) MaterialTheme.colorScheme.error else BrandCoral
+                  } else {
+                    MaterialTheme.colorScheme.onSurface
+                  }
                 )
               },
               onClick = {
@@ -1578,10 +1624,9 @@ fun ModernCoverEditorDialog(
     "RETRO" to "微纹"
   )
 
-  AlertDialog(
+  ReaderAlertDialog(
     onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(20.dp),
-    containerColor = MaterialTheme.colorScheme.surface,
+    appleShape = RoundedCornerShape(20.dp),
     title = {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
@@ -1619,14 +1664,12 @@ fun ModernCoverEditorDialog(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-          Button(
+          ReaderDialogButton(
             onClick = {
               onBeforePickImage()
               photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
-            shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
-            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
             modifier = Modifier
               .weight(1f)
               .testTag("pick_cover_image_button")
@@ -1636,16 +1679,15 @@ fun ModernCoverEditorDialog(
             Text(if (previewBytes != null) "更换封面图" else "从相册选图", fontSize = 12.sp)
           }
           if (previewBytes != null) {
-            OutlinedButton(
+            ReaderDialogOutlinedButton(
               onClick = {
                 pickedImageBytes = null
                 resetCustomImage = true
               },
-              shape = RoundedCornerShape(12.dp),
-              border = BorderStroke(0.5.dp, hairline),
+              appleBorder = BorderStroke(0.5.dp, hairline),
               modifier = Modifier.testTag("reset_cover_image_button")
             ) {
-              Text("恢复默认", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+              Text("恢复默认", fontSize = 12.sp)
             }
           }
         }
@@ -1698,19 +1740,22 @@ fun ModernCoverEditorDialog(
               selected = isSelected,
               onClick = { selectedPattern = pattern },
               label = { Text(label, fontSize = 11.sp, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
-              shape = CircleShape,
-              colors = FilterChipDefaults.filterChipColors(
-                containerColor = MaterialTheme.colorScheme.surface,
-                labelColor = MaterialTheme.colorScheme.onSurface,
-                selectedContainerColor = accent,
-                selectedLabelColor = onAccent
+              shape = ReaderControlDefaults.filterChipShape(appleShape = CircleShape),
+              colors = ReaderControlDefaults.filterChipColors(
+                appleContainerColor = MaterialTheme.colorScheme.surface,
+                appleLabelColor = MaterialTheme.colorScheme.onSurface,
+                appleSelectedContainerColor = accent,
+                appleSelectedLabelColor = onAccent
               ),
-              border = FilterChipDefaults.filterChipBorder(
-                enabled = true,
+              border = ReaderControlDefaults.filterChipBorder(
                 selected = isSelected,
-                borderColor = hairline,
-                selectedBorderColor = Color.Transparent,
-                borderWidth = 0.5.dp
+                appleBorder = FilterChipDefaults.filterChipBorder(
+                  enabled = true,
+                  selected = isSelected,
+                  borderColor = hairline,
+                  selectedBorderColor = Color.Transparent,
+                  borderWidth = 0.5.dp
+                )
               ),
               modifier = Modifier.weight(1f)
             )
@@ -1719,11 +1764,9 @@ fun ModernCoverEditorDialog(
       }
     },
     confirmButton = {
-      Button(
+      ReaderDialogButton(
         onClick = { onConfirm(selectedColorHex, selectedPattern, pickedImageBytes, resetCustomImage) },
-        shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
-        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
+        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent)
       ) {
         Text("应用装帧", fontWeight = FontWeight.Medium)
       }

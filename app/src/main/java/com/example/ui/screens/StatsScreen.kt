@@ -124,8 +124,13 @@ fun StatsScreen(
           )
         },
         actions = {
+          val hasStreak = statsData.streakDays > 0
           Surface(
-            color = if (pixelStyle) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surface,
+            color = when {
+              pixelStyle && hasStreak -> MaterialTheme.colorScheme.tertiaryContainer
+              pixelStyle -> MaterialTheme.colorScheme.surfaceContainerHigh
+              else -> MaterialTheme.colorScheme.surface
+            },
             shape = CircleShape,
             border = if (pixelStyle) null else BorderStroke(0.5.dp, hairline),
             modifier = Modifier.padding(end = 16.dp)
@@ -138,8 +143,9 @@ fun StatsScreen(
                 Icons.Default.LocalFireDepartment,
                 contentDescription = null,
                 tint = when {
-                  pixelStyle -> MaterialTheme.colorScheme.tertiary
-                  statsData.streakDays > 0 -> BrandCoral
+                  pixelStyle && hasStreak -> MaterialTheme.colorScheme.tertiary
+                  pixelStyle -> MaterialTheme.colorScheme.onSurfaceVariant
+                  hasStreak -> BrandCoral
                   else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 modifier = Modifier.size(15.dp)
@@ -149,7 +155,11 @@ fun StatsScreen(
                 text = "${statsData.streakDays} 天连续",
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (pixelStyle) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
+                color = when {
+                  pixelStyle && hasStreak -> MaterialTheme.colorScheme.onTertiaryContainer
+                  pixelStyle -> MaterialTheme.colorScheme.onSurfaceVariant
+                  else -> MaterialTheme.colorScheme.onSurface
+                },
                 fontFamily = PlusJakartaSansFontFamily
               )
             }
@@ -437,7 +447,7 @@ fun ModernHeroStatsCard(
   }
   val pixelStyle = isPixelStyle
   val primaryColor = MaterialTheme.colorScheme.primary
-  val trackColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
+  val trackColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.16f) else MaterialTheme.colorScheme.outline
   val heroBg = if (pixelStyle) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
   val heroTitleColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
   val heroSubColor = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant

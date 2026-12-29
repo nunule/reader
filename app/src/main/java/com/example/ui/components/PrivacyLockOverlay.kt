@@ -639,7 +639,7 @@ private fun PinKeyButton(
     enabled = enabled,
     shape = CircleShape,
     color = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    border = if (pixelStyle) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     modifier = Modifier
       .size(68.dp)
       .testTag(testTag)
@@ -803,10 +803,11 @@ internal fun PinSetupDialogContent(
     }
   }
 
+  val pixelStyle = isPixelStyle
   Surface(
-    shape = RoundedCornerShape(20.dp),
-    color = MaterialTheme.colorScheme.surface,
-    tonalElevation = 6.dp,
+    shape = if (pixelStyle) RoundedCornerShape(28.dp) else RoundedCornerShape(20.dp),
+    color = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
+    tonalElevation = if (pixelStyle) 0.dp else 6.dp,
     modifier = Modifier.fillMaxWidth()
   ) {
     Column(
@@ -911,10 +912,9 @@ internal fun PinSetupDialogContent(
         verticalAlignment = Alignment.CenterVertically
       ) {
         TextButton(onClick = onDismiss) { Text("取消") }
-        Button(
+        ReaderDialogButton(
           onClick = { validateAndSave() },
           enabled = !isLockedOut && !isBusy,
-          shape = RoundedCornerShape(12.dp),
           colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary
@@ -1051,10 +1051,11 @@ internal fun PinVerifyDialogContent(
     }
   }
 
+  val pixelStyle = isPixelStyle
   Surface(
-    shape = RoundedCornerShape(20.dp),
-    color = MaterialTheme.colorScheme.surface,
-    tonalElevation = 6.dp,
+    shape = if (pixelStyle) RoundedCornerShape(28.dp) else RoundedCornerShape(20.dp),
+    color = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
+    tonalElevation = if (pixelStyle) 0.dp else 6.dp,
     modifier = Modifier.fillMaxWidth()
   ) {
     Column(
@@ -1120,10 +1121,9 @@ internal fun PinVerifyDialogContent(
         verticalAlignment = Alignment.CenterVertically
       ) {
         TextButton(onClick = onDismiss) { Text("取消") }
-        Button(
+        ReaderDialogButton(
           onClick = { submit() },
           enabled = !isLockedOut && !isBusy,
-          shape = RoundedCornerShape(12.dp),
           colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary

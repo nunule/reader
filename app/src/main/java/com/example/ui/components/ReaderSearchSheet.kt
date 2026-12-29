@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.isPixelStyle
 import com.example.viewmodel.BookSearchHit
 import kotlinx.coroutines.delay
 
@@ -78,9 +79,24 @@ fun ReaderSearchSheetContent(
     isSearching = false
   }
 
+  val pixelStyle = isPixelStyle
   val accent = MaterialTheme.colorScheme.primary
   val hairline = MaterialTheme.colorScheme.outlineVariant
   val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+  val matchFgColor = if (pixelStyle) {
+    MaterialTheme.colorScheme.onTertiaryContainer
+  } else if (isDark) {
+    Color(0xFFFEF08A)
+  } else {
+    accent
+  }
+  val matchBgColor = if (pixelStyle) {
+    MaterialTheme.colorScheme.tertiaryContainer
+  } else if (isDark) {
+    Color(0xFF4A3808)
+  } else {
+    Color(0xFFFDE68A).copy(alpha = 0.55f)
+  }
 
   Column(
     modifier = modifier
@@ -140,9 +156,9 @@ fun ReaderSearchSheetContent(
       shape = CircleShape,
       colors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = accent,
-        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-        focusedContainerColor = MaterialTheme.colorScheme.surface,
-        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        unfocusedBorderColor = if (pixelStyle) Color.Transparent else MaterialTheme.colorScheme.outline,
+        focusedContainerColor = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
+        unfocusedContainerColor = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
       ),
       modifier = Modifier
         .fillMaxWidth()
@@ -216,16 +232,16 @@ fun ReaderSearchSheetContent(
             items = results,
             key = { idx, hit -> "${hit.chapterIndex}_${hit.charOffset}_$idx" }
           ) { idx, hit ->
-            val highlightedSnippet = remember(hit.snippet, hit.matchStartInSnippet, hit.matchLength, accent, isDark) {
+            val highlightedSnippet = remember(hit.snippet, hit.matchStartInSnippet, hit.matchLength, matchFgColor, matchBgColor) {
               buildAnnotatedString {
                 val start = hit.matchStartInSnippet.coerceIn(0, hit.snippet.length)
                 val end = (start + hit.matchLength).coerceIn(start, hit.snippet.length)
                 append(hit.snippet.substring(0, start))
                 withStyle(
                   SpanStyle(
-                    color = if (isDark) Color(0xFFFEF08A) else accent,
+                    color = matchFgColor,
                     fontWeight = FontWeight.Bold,
-                    background = if (isDark) Color(0xFF4A3808) else Color(0xFFFDE68A).copy(alpha = 0.55f)
+                    background = matchBgColor
                   )
                 ) {
                   append(hit.snippet.substring(start, end))
@@ -257,13 +273,13 @@ fun ReaderSearchSheetContent(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Surface(
-                  color = MaterialTheme.colorScheme.surfaceVariant,
-                  shape = RoundedCornerShape(6.dp)
+                  color = if (pixelStyle) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                  shape = if (pixelStyle) CircleShape else RoundedCornerShape(6.dp)
                 ) {
                   Text(
                     text = "第 ${hit.chapterIndex + 1} 章",
                     fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (pixelStyle) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                   )
                 }

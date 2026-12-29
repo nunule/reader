@@ -116,10 +116,13 @@ import com.example.preferences.ReaderTheme
 import com.example.preferences.SYSTEM_FONT_ID
 import com.example.ui.components.PinSetupDialog
 import com.example.ui.components.PinVerifyDialog
+import com.example.ui.components.ReaderAlertDialog
+import com.example.ui.components.ReaderControlDefaults
+import com.example.ui.components.ReaderDialogButton
+import com.example.ui.components.ReaderDialogCard
 import com.example.ui.components.UiStyleSelectorSection
 import com.example.ui.components.canUseSystemBiometrics
-import com.example.ui.theme.BrandCoral
-import com.example.ui.theme.BrandIndigo
+import androidx.compose.ui.draw.alpha
 import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.isPixelStyle
 import com.example.viewmodel.ReaderViewModel
@@ -293,13 +296,13 @@ fun SettingsScreen(
               )
               Spacer(modifier = Modifier.width(8.dp))
               Surface(
-                color = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.78f) else MaterialTheme.colorScheme.surfaceVariant,
+                color = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant,
                 shape = CircleShape
               ) {
                 Text(
                   text = "本地私密",
                   style = MaterialTheme.typography.labelSmall,
-                  color = if (pixelStyle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                  color = if (pixelStyle) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                   fontWeight = FontWeight.Medium,
                   modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                 )
@@ -323,13 +326,13 @@ fun SettingsScreen(
               modifier = Modifier
                 .size(36.dp)
                 .clip(CircleShape)
-                .background(if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.82f) else MaterialTheme.colorScheme.surfaceVariant),
+                .background(if (pixelStyle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant),
               contentAlignment = Alignment.Center
             ) {
               Icon(
                 Icons.Default.Edit,
                 contentDescription = "编辑名片",
-                tint = if (pixelStyle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                tint = if (pixelStyle) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(16.dp)
               )
             }
@@ -684,10 +687,9 @@ fun SettingsScreen(
 
   // Default Paper Picker Dialog
   if (showPaperDialog) {
-    AlertDialog(
+    ReaderAlertDialog(
       onDismissRequest = { showPaperDialog = false },
-      shape = RoundedCornerShape(20.dp),
-      containerColor = MaterialTheme.colorScheme.surface,
+      appleShape = RoundedCornerShape(20.dp),
       title = { Text("选择默认阅读纸张", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading()) },
       text = {
         ScrollableDialogContent(
@@ -723,10 +725,9 @@ fun SettingsScreen(
 
   // Default Page Turn Effect Dialog
   if (showPageTurnDialog) {
-    AlertDialog(
+    ReaderAlertDialog(
       onDismissRequest = { showPageTurnDialog = false },
-      shape = RoundedCornerShape(20.dp),
-      containerColor = MaterialTheme.colorScheme.surface,
+      appleShape = RoundedCornerShape(20.dp),
       title = { Text("选择默认翻页效果", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading()) },
       text = {
         ScrollableDialogContent(
@@ -755,10 +756,9 @@ fun SettingsScreen(
 
   // Default Font Picker Dialog
   if (showFontDialog) {
-    AlertDialog(
+    ReaderAlertDialog(
       onDismissRequest = { showFontDialog = false },
-      shape = RoundedCornerShape(20.dp),
-      containerColor = MaterialTheme.colorScheme.surface,
+      appleShape = RoundedCornerShape(20.dp),
       title = { Text("阅读字体管理", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading()) },
       text = {
         ScrollableDialogContent(verticalSpacing = 6.dp) {
@@ -808,19 +808,17 @@ fun SettingsScreen(
           }
 
           Spacer(modifier = Modifier.height(6.dp))
-          Button(
+          ReaderDialogButton(
             onClick = {
               viewModel.suppressNextBackgroundLock()
               fontPicker.launch(
                 arrayOf("font/*", "application/x-font-ttf", "application/x-font-opentype", "application/octet-stream")
               )
             },
-            shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
               containerColor = accent,
               contentColor = onAccent
             ),
-            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
             modifier = Modifier
               .fillMaxWidth()
               .testTag("settings_import_font_button")
@@ -842,10 +840,9 @@ fun SettingsScreen(
     var tempNickname by remember { mutableStateOf(profile.nickname) }
     var tempMotto by remember { mutableStateOf(profile.motto) }
 
-    AlertDialog(
+    ReaderAlertDialog(
       onDismissRequest = { showEditProfileDialog = false },
-      shape = RoundedCornerShape(20.dp),
-      containerColor = MaterialTheme.colorScheme.surface,
+      appleShape = RoundedCornerShape(20.dp),
       title = {
         Text(
           text = "编辑读者名片",
@@ -877,7 +874,7 @@ fun SettingsScreen(
         }
       },
       confirmButton = {
-        Button(
+        ReaderDialogButton(
           onClick = {
             viewModel.updateProfile {
               it.copy(
@@ -887,12 +884,10 @@ fun SettingsScreen(
             }
             showEditProfileDialog = false
           },
-          shape = RoundedCornerShape(12.dp),
           colors = ButtonDefaults.buttonColors(
             containerColor = accent,
             contentColor = onAccent
-          ),
-          elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
+          )
         ) {
           Text("保存修改", fontWeight = FontWeight.Medium)
         }
@@ -907,10 +902,9 @@ fun SettingsScreen(
 
   // About Dialog
   if (showAboutDialog) {
-    AlertDialog(
+    ReaderAlertDialog(
       onDismissRequest = { showAboutDialog = false },
-      shape = RoundedCornerShape(20.dp),
-      containerColor = MaterialTheme.colorScheme.surface,
+      appleShape = RoundedCornerShape(20.dp),
       title = {
         Row(verticalAlignment = Alignment.CenterVertically) {
           Box(
@@ -945,14 +939,12 @@ fun SettingsScreen(
         }
       },
       confirmButton = {
-        Button(
+        ReaderDialogButton(
           onClick = { showAboutDialog = false },
-          shape = RoundedCornerShape(12.dp),
           colors = ButtonDefaults.buttonColors(
             containerColor = accent,
             contentColor = onAccent
-          ),
-          elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
+          )
         ) {
           Text("返回阅读", fontWeight = FontWeight.Medium)
         }
@@ -979,6 +971,7 @@ fun BackupRestoreConfirmDialog(
   onDismiss: () -> Unit,
   onConfirm: (RestoreMode) -> Unit
 ) {
+  val pixelStyle = isPixelStyle
   val accent = MaterialTheme.colorScheme.primary
   val onAccent = MaterialTheme.colorScheme.onPrimary
   val hairline = MaterialTheme.colorScheme.outlineVariant
@@ -986,10 +979,9 @@ fun BackupRestoreConfirmDialog(
     mutableStateOf(if (preview.isLegacyJson) RestoreMode.MERGE else RestoreMode.REPLACE_ALL)
   }
 
-  AlertDialog(
+  ReaderAlertDialog(
     onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(22.dp),
-    containerColor = MaterialTheme.colorScheme.surface,
+    appleShape = RoundedCornerShape(22.dp),
     title = {
       Text(
         text = if (preview.isLegacyJson) "发现旧版 JSON 备份" else "确认恢复整包备份",
@@ -1001,10 +993,10 @@ fun BackupRestoreConfirmDialog(
     text = {
       ScrollableDialogContent(verticalSpacing = 10.dp) {
         // Backup content summary card
-        Surface(
-          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-          shape = RoundedCornerShape(14.dp),
-          border = BorderStroke(0.5.dp, hairline),
+        ReaderDialogCard(
+          appleColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+          pixelColor = MaterialTheme.colorScheme.surfaceContainer,
+          appleBorder = BorderStroke(0.5.dp, hairline),
           modifier = Modifier.fillMaxWidth()
         ) {
           Column(
@@ -1059,11 +1051,11 @@ fun BackupRestoreConfirmDialog(
               selected = selectedMode == RestoreMode.REPLACE_ALL,
               onClick = { selectedMode = RestoreMode.REPLACE_ALL },
               showRadioButton = true,
-              shape = RoundedCornerShape(14.dp),
-              selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-              unselectedContainerColor = MaterialTheme.colorScheme.surface,
-              selectedBorder = BorderStroke(1.5.dp, accent),
-              unselectedBorder = BorderStroke(0.5.dp, hairline),
+              shape = RoundedCornerShape(if (pixelStyle) 16.dp else 14.dp),
+              selectedContainerColor = if (pixelStyle) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+              unselectedContainerColor = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface,
+              selectedBorder = if (pixelStyle) null else BorderStroke(1.5.dp, accent),
+              unselectedBorder = if (pixelStyle) null else BorderStroke(0.5.dp, hairline),
               contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
               testTag = "restore_mode_replace"
             )
@@ -1074,11 +1066,11 @@ fun BackupRestoreConfirmDialog(
               selected = selectedMode == RestoreMode.MERGE,
               onClick = { selectedMode = RestoreMode.MERGE },
               showRadioButton = true,
-              shape = RoundedCornerShape(14.dp),
-              selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-              unselectedContainerColor = MaterialTheme.colorScheme.surface,
-              selectedBorder = BorderStroke(1.5.dp, accent),
-              unselectedBorder = BorderStroke(0.5.dp, hairline),
+              shape = RoundedCornerShape(if (pixelStyle) 16.dp else 14.dp),
+              selectedContainerColor = if (pixelStyle) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+              unselectedContainerColor = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface,
+              selectedBorder = if (pixelStyle) null else BorderStroke(1.5.dp, accent),
+              unselectedBorder = if (pixelStyle) null else BorderStroke(0.5.dp, hairline),
               contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
               testTag = "restore_mode_merge"
             )
@@ -1087,14 +1079,12 @@ fun BackupRestoreConfirmDialog(
       }
     },
     confirmButton = {
-      Button(
+      ReaderDialogButton(
         onClick = { onConfirm(selectedMode) },
-        shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(
           containerColor = accent,
           contentColor = onAccent
         ),
-        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
         modifier = Modifier.testTag("confirm_restore_button")
       ) {
         Text("开始恢复", fontWeight = FontWeight.Medium)
@@ -1122,6 +1112,7 @@ fun ModernSettingsActionRow(
   testTag: String = "",
   onClick: () -> Unit
 ) {
+  val contentAlpha = if (enabled) 1f else 0.38f
   Row(
     modifier = Modifier
       .fillMaxWidth()
@@ -1130,9 +1121,15 @@ fun ModernSettingsActionRow(
       .padding(horizontal = 16.dp, vertical = 13.dp),
     verticalAlignment = Alignment.CenterVertically
   ) {
-    SettingsBadgeIcon(icon = icon)
+    Box(modifier = Modifier.alpha(contentAlpha)) {
+      SettingsBadgeIcon(icon = icon)
+    }
     Spacer(modifier = Modifier.width(12.dp))
-    Column(modifier = Modifier.weight(1f)) {
+    Column(
+      modifier = Modifier
+        .weight(1f)
+        .alpha(contentAlpha)
+    ) {
       Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
       Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -1157,7 +1154,8 @@ fun ModernSettingsActionRow(
         val pixelStyle = isPixelStyle
         Surface(
           color = if (pixelStyle) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-          shape = CircleShape
+          shape = CircleShape,
+          modifier = Modifier.alpha(contentAlpha)
         ) {
           Text(
             text = badgeText,
@@ -1241,12 +1239,8 @@ fun ModernSettingsSwitchRow(
     enabled = enabled,
     leadingContent = { SettingsBadgeIcon(icon = icon) },
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
-    colors = SwitchDefaults.colors(
-      checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-      checkedTrackColor = MaterialTheme.colorScheme.primary,
-      uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-      uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-      uncheckedBorderColor = MaterialTheme.colorScheme.outline
+    colors = ReaderControlDefaults.switchColors(
+      appleUncheckedBorderColor = MaterialTheme.colorScheme.outline
     ),
     switchTestTag = switchTestTag
   )

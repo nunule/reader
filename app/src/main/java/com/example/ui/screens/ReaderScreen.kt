@@ -104,7 +104,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import com.example.ui.components.AccessibleColorSwatchRow
@@ -210,6 +209,8 @@ import com.example.ui.components.InteractiveFastScrollbar
 import com.example.ui.components.PageWatermarkLayer
 import com.example.ui.components.PagedReaderView
 import com.example.ui.components.PillSegmentedTabBar
+import com.example.ui.components.ReaderControlDefaults
+import com.example.ui.components.ReaderModalBottomSheet
 import com.example.ui.components.ReaderSearchSheetContent
 import com.example.ui.components.ReaderStatusBar
 import com.example.ui.components.WavyDialogueText
@@ -217,6 +218,8 @@ import com.example.ui.components.isComicBookFormat
 import com.example.ui.components.readerAccessibilityControls
 import com.example.ui.components.resolveTapZoneAction
 import com.example.ui.theme.BrandCoral
+import com.example.ui.theme.BrandGold
+import com.example.ui.theme.isPixelStyle
 import com.example.viewmodel.PageTurnEvent
 import com.example.viewmodel.ReaderViewModel
 import com.example.viewmodel.ScrollRestoreRequest
@@ -1504,7 +1507,11 @@ fun ReaderScreen(
             Icon(
               if (book.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
               contentDescription = if (book.isFavorite) "取消收藏" else "收藏书籍",
-              tint = if (book.isFavorite) BrandCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+              tint = if (book.isFavorite) {
+                if (pixelStyle) MaterialTheme.colorScheme.error else BrandCoral
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
               modifier = Modifier.size(20.dp)
             )
           }
@@ -1534,7 +1541,11 @@ fun ReaderScreen(
             Icon(
               if (isCurrentBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
               contentDescription = if (isCurrentBookmarked) "移除书签" else "添加书签",
-              tint = if (isCurrentBookmarked) Color(0xFFB45309) else MaterialTheme.colorScheme.onSurfaceVariant,
+              tint = if (isCurrentBookmarked) {
+                if (pixelStyle) MaterialTheme.colorScheme.primary else BrandGold
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
               modifier = Modifier.size(20.dp)
             )
           }
@@ -1591,14 +1602,14 @@ fun ReaderScreen(
               verticalAlignment = Alignment.CenterVertically
             ) {
               Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = if (pixelStyle) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                 shape = CircleShape
               ) {
                 Text(
                   text = "${displayedIndex + 1} / ${chapters.size}",
                   fontSize = 11.sp,
                   fontWeight = FontWeight.SemiBold,
-                  color = MaterialTheme.colorScheme.onSurface,
+                  color = if (pixelStyle) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
                   modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                 )
               }
@@ -1626,17 +1637,18 @@ fun ReaderScreen(
                 modifier = Modifier
                   .weight(1f)
                   .testTag("reader_chapter_scrubber"),
-                colors = SliderDefaults.colors(
-                  thumbColor = MaterialTheme.colorScheme.primary,
-                  activeTrackColor = MaterialTheme.colorScheme.primary,
-                  inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-                )
+                colors = ReaderControlDefaults.sliderColors()
               )
             }
           }
 
           Spacer(modifier = Modifier.height(4.dp))
 
+          val hudButtonShape = if (pixelStyle) CircleShape else RoundedCornerShape(14.dp)
+          val hudButtonColors = ButtonDefaults.buttonColors(
+            containerColor = if (pixelStyle) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = if (pixelStyle) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
+          )
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1644,12 +1656,9 @@ fun ReaderScreen(
           ) {
             Button(
               onClick = { showTocSheet = true },
-              shape = RoundedCornerShape(14.dp),
+              shape = hudButtonShape,
               elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-              colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.onSurface
-              ),
+              colors = hudButtonColors,
               contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
               modifier = Modifier
                 .weight(1f)
@@ -1667,12 +1676,9 @@ fun ReaderScreen(
                 isAutoReadPaused = false
                 showAutoReadMiniBar = true
               },
-              shape = RoundedCornerShape(14.dp),
+              shape = hudButtonShape,
               elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-              colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.onSurface
-              ),
+              colors = hudButtonColors,
               contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
               modifier = Modifier
                 .weight(1f)
@@ -1685,12 +1691,9 @@ fun ReaderScreen(
 
             Button(
               onClick = { showSettingsSheet = true },
-              shape = RoundedCornerShape(14.dp),
+              shape = hudButtonShape,
               elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-              colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.onSurface
-              ),
+              colors = hudButtonColors,
               contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
               modifier = Modifier
                 .weight(1f)
@@ -1716,10 +1719,9 @@ fun ReaderScreen(
 
   // --- Reader Customization Bottom Sheet ---
   if (showSettingsSheet) {
-    ModalBottomSheet(
+    ReaderModalBottomSheet(
       onDismissRequest = { showSettingsSheet = false },
-      containerColor = MaterialTheme.colorScheme.surface,
-      shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+      appleShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
       sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
       ReaderSettingsSheetContent(
@@ -1746,10 +1748,9 @@ fun ReaderScreen(
 
   // --- Table of Contents, Bookmarks & Notes Bottom Sheet ---
   if (showTocSheet) {
-    ModalBottomSheet(
+    ReaderModalBottomSheet(
       onDismissRequest = { showTocSheet = false },
-      containerColor = MaterialTheme.colorScheme.surface,
-      shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+      appleShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
       sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
       TocBottomSheetContent(
@@ -1801,10 +1802,9 @@ fun ReaderScreen(
 
   // --- In-Book Full-Text Search Sheet ---
   if (showSearchSheet) {
-    ModalBottomSheet(
+    ReaderModalBottomSheet(
       onDismissRequest = { showSearchSheet = false },
-      containerColor = MaterialTheme.colorScheme.surface,
-      shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+      appleShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
       sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
       ReaderSearchSheetContent(
@@ -1821,10 +1821,9 @@ fun ReaderScreen(
 
   // --- Long-Press Sentence Picker Highlight & Note Sheet ---
   highlightTarget?.let { target ->
-    ModalBottomSheet(
+    ReaderModalBottomSheet(
       onDismissRequest = { highlightTarget = null },
-      containerColor = MaterialTheme.colorScheme.surface,
-      shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+      appleShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
       sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
       HighlightActionSheetContent(
@@ -1906,12 +1905,8 @@ fun ReaderSettingsSheetContent(
   var newSpeakerColorHex by remember { mutableStateOf("#059669") }
   val tabs = listOf("排版", "外观", "翻页", "对话")
 
-  val switchColors = SwitchDefaults.colors(
-    checkedThumbColor = onAccent,
-    checkedTrackColor = accent,
-    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-    uncheckedBorderColor = MaterialTheme.colorScheme.outline
+  val switchColors = ReaderControlDefaults.switchColors(
+    appleUncheckedBorderColor = MaterialTheme.colorScheme.outline
   )
 
   val sheetScrollGuard = rememberSheetScrollGuard()
@@ -2049,19 +2044,23 @@ fun ReaderSettingsSheetContent(
                 selected = selected,
                 onClick = { onUpdateSettings { it.copy(selectedFontId = SYSTEM_FONT_ID) } },
                 label = { Text("系统自带", fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
-                shape = CircleShape,
-                border = FilterChipDefaults.filterChipBorder(
+                shape = ReaderControlDefaults.filterChipShape(appleShape = CircleShape),
+                border = ReaderControlDefaults.filterChipBorder(
                   enabled = true,
                   selected = selected,
-                  borderColor = hairline,
-                  selectedBorderColor = Color.Transparent,
-                  borderWidth = 0.5.dp
+                  appleBorder = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = selected,
+                    borderColor = hairline,
+                    selectedBorderColor = Color.Transparent,
+                    borderWidth = 0.5.dp
+                  )
                 ),
-                colors = FilterChipDefaults.filterChipColors(
-                  containerColor = MaterialTheme.colorScheme.surface,
-                  labelColor = MaterialTheme.colorScheme.onSurface,
-                  selectedContainerColor = accent,
-                  selectedLabelColor = onAccent
+                colors = ReaderControlDefaults.filterChipColors(
+                  appleContainerColor = MaterialTheme.colorScheme.surface,
+                  appleLabelColor = MaterialTheme.colorScheme.onSurface,
+                  appleSelectedContainerColor = accent,
+                  appleSelectedLabelColor = onAccent
                 ),
                 modifier = Modifier.testTag("font_chip_system")
               )
@@ -2076,7 +2075,11 @@ fun ReaderSettingsSheetContent(
                 InputChip(
                   selected = selected,
                   onClick = { onUpdateSettings { it.copy(selectedFontId = fontEntry.id) } },
-                  shape = CircleShape,
+                  shape = ReaderControlDefaults.inputChipShape(appleShape = CircleShape),
+                  border = ReaderControlDefaults.inputChipBorder(
+                    enabled = true,
+                    selected = selected
+                  ),
                   label = {
                     Text(
                       text = fontEntry.displayName,
@@ -2086,11 +2089,11 @@ fun ReaderSettingsSheetContent(
                       overflow = TextOverflow.Ellipsis
                     )
                   },
-                  colors = FilterChipDefaults.filterChipColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    labelColor = MaterialTheme.colorScheme.onSurface,
-                    selectedContainerColor = accent,
-                    selectedLabelColor = onAccent
+                  colors = ReaderControlDefaults.inputChipColors(
+                    appleContainerColor = MaterialTheme.colorScheme.surface,
+                    appleLabelColor = MaterialTheme.colorScheme.onSurface,
+                    appleSelectedContainerColor = accent,
+                    appleSelectedLabelColor = onAccent
                   )
                 )
                 IconButton(
@@ -2316,19 +2319,23 @@ fun ReaderSettingsSheetContent(
                   }
                 },
                 label = { Text(label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
-                shape = CircleShape,
-                border = FilterChipDefaults.filterChipBorder(
+                shape = ReaderControlDefaults.filterChipShape(appleShape = CircleShape),
+                border = ReaderControlDefaults.filterChipBorder(
                   enabled = true,
                   selected = selected,
-                  borderColor = hairline,
-                  selectedBorderColor = Color.Transparent,
-                  borderWidth = 0.5.dp
+                  appleBorder = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = selected,
+                    borderColor = hairline,
+                    selectedBorderColor = Color.Transparent,
+                    borderWidth = 0.5.dp
+                  )
                 ),
-                colors = FilterChipDefaults.filterChipColors(
-                  containerColor = MaterialTheme.colorScheme.surface,
-                  labelColor = MaterialTheme.colorScheme.onSurface,
-                  selectedContainerColor = accent,
-                  selectedLabelColor = onAccent
+                colors = ReaderControlDefaults.filterChipColors(
+                  appleContainerColor = MaterialTheme.colorScheme.surface,
+                  appleLabelColor = MaterialTheme.colorScheme.onSurface,
+                  appleSelectedContainerColor = accent,
+                  appleSelectedLabelColor = onAccent
                 ),
                 modifier = Modifier.testTag("paragraph_indent_preset_$chars")
               )
@@ -2397,19 +2404,23 @@ fun ReaderSettingsSheetContent(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                   )
                 },
-                shape = CircleShape,
-                border = FilterChipDefaults.filterChipBorder(
+                shape = ReaderControlDefaults.filterChipShape(appleShape = CircleShape),
+                border = ReaderControlDefaults.filterChipBorder(
                   enabled = true,
                   selected = selected,
-                  borderColor = hairline,
-                  selectedBorderColor = Color.Transparent,
-                  borderWidth = 0.5.dp
+                  appleBorder = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = selected,
+                    borderColor = hairline,
+                    selectedBorderColor = Color.Transparent,
+                    borderWidth = 0.5.dp
+                  )
                 ),
-                colors = FilterChipDefaults.filterChipColors(
-                  containerColor = MaterialTheme.colorScheme.surface,
-                  labelColor = MaterialTheme.colorScheme.onSurface,
-                  selectedContainerColor = accent,
-                  selectedLabelColor = onAccent
+                colors = ReaderControlDefaults.filterChipColors(
+                  appleContainerColor = MaterialTheme.colorScheme.surface,
+                  appleLabelColor = MaterialTheme.colorScheme.onSurface,
+                  appleSelectedContainerColor = accent,
+                  appleSelectedLabelColor = onAccent
                 ),
                 modifier = Modifier.testTag("chinese_conv_${mode.name.lowercase()}")
               )
@@ -2694,19 +2705,23 @@ fun ReaderSettingsSheetContent(
                 label = {
                   Text(label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                 },
-                shape = CircleShape,
-                border = FilterChipDefaults.filterChipBorder(
+                shape = ReaderControlDefaults.filterChipShape(appleShape = CircleShape),
+                border = ReaderControlDefaults.filterChipBorder(
                   enabled = true,
                   selected = selected,
-                  borderColor = hairline,
-                  selectedBorderColor = Color.Transparent,
-                  borderWidth = 0.5.dp
+                  appleBorder = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = selected,
+                    borderColor = hairline,
+                    selectedBorderColor = Color.Transparent,
+                    borderWidth = 0.5.dp
+                  )
                 ),
-                colors = FilterChipDefaults.filterChipColors(
-                  containerColor = MaterialTheme.colorScheme.surface,
-                  labelColor = MaterialTheme.colorScheme.onSurface,
-                  selectedContainerColor = accent,
-                  selectedLabelColor = onAccent
+                colors = ReaderControlDefaults.filterChipColors(
+                  appleContainerColor = MaterialTheme.colorScheme.surface,
+                  appleLabelColor = MaterialTheme.colorScheme.onSurface,
+                  appleSelectedContainerColor = accent,
+                  appleSelectedLabelColor = onAccent
                 ),
                 modifier = Modifier.testTag("keep_screen_on_$mins")
               )
@@ -2764,19 +2779,23 @@ fun ReaderSettingsSheetContent(
                   selected = checked,
                   onClick = { onUpdateSettings(toggleTransform) },
                   label = { Text(label, fontSize = 12.sp, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal) },
-                  shape = CircleShape,
-                  border = FilterChipDefaults.filterChipBorder(
+                  shape = ReaderControlDefaults.filterChipShape(appleShape = CircleShape),
+                  border = ReaderControlDefaults.filterChipBorder(
                     enabled = true,
                     selected = checked,
-                    borderColor = hairline,
-                    selectedBorderColor = Color.Transparent,
-                    borderWidth = 0.5.dp
+                    appleBorder = FilterChipDefaults.filterChipBorder(
+                      enabled = true,
+                      selected = checked,
+                      borderColor = hairline,
+                      selectedBorderColor = Color.Transparent,
+                      borderWidth = 0.5.dp
+                    )
                   ),
-                  colors = FilterChipDefaults.filterChipColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    labelColor = MaterialTheme.colorScheme.onSurface,
-                    selectedContainerColor = accent,
-                    selectedLabelColor = onAccent
+                  colors = ReaderControlDefaults.filterChipColors(
+                    appleContainerColor = MaterialTheme.colorScheme.surface,
+                    appleLabelColor = MaterialTheme.colorScheme.onSurface,
+                    appleSelectedContainerColor = accent,
+                    appleSelectedLabelColor = onAccent
                   ),
                   modifier = Modifier.testTag(tag)
                 )
@@ -3036,7 +3055,15 @@ fun ReaderSettingsSheetContent(
                         s.copy(speakerColorRules = s.speakerColorRules - speaker)
                       }
                     },
-                    shape = CircleShape,
+                    shape = ReaderControlDefaults.inputChipShape(appleShape = CircleShape),
+                    border = ReaderControlDefaults.inputChipBorder(
+                      enabled = true,
+                      selected = false
+                    ),
+                    colors = ReaderControlDefaults.inputChipColors(
+                      appleContainerColor = Color.Transparent,
+                      appleLabelColor = MaterialTheme.colorScheme.onSurface
+                    ),
                     label = { Text(speaker, fontSize = 11.sp) },
                     leadingIcon = {
                       Box(
@@ -3336,6 +3363,7 @@ fun TocBottomSheetContent(
   val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
   val accent = MaterialTheme.colorScheme.primary
   val hairline = MaterialTheme.colorScheme.outlineVariant
+  val pixelStyle = isPixelStyle
   val scope = rememberCoroutineScope()
   val chapterListState = rememberLazyListState()
   val bookmarkListState = rememberLazyListState()
@@ -3499,15 +3527,31 @@ fun TocBottomSheetContent(
                 Column(
                   modifier = Modifier
                     .fillMaxWidth()
+                    .then(
+                      if (pixelStyle && isCurrent) {
+                        Modifier
+                          .padding(horizontal = 12.dp, vertical = 2.dp)
+                          .clip(RoundedCornerShape(16.dp))
+                          .background(MaterialTheme.colorScheme.secondaryContainer)
+                      } else {
+                        Modifier.background(
+                          if (isCurrent) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f) else Color.Transparent
+                        )
+                      }
+                    )
                     .heightIn(min = 48.dp)
                     .semantics { selected = isCurrent }
                     .clickable { onSelectChapter(originalIndex) }
-                    .background(if (isCurrent) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f) else Color.Transparent)
                 ) {
                   Row(
                     modifier = Modifier
                       .fillMaxWidth()
-                      .padding(start = 20.dp, end = 28.dp, top = 14.dp, bottom = 14.dp),
+                      .padding(
+                        start = if (pixelStyle && isCurrent) 12.dp else 20.dp,
+                        end = if (pixelStyle && isCurrent) 16.dp else 28.dp,
+                        top = 14.dp,
+                        bottom = 14.dp
+                      ),
                     verticalAlignment = Alignment.CenterVertically
                   ) {
                     if (isCurrent) {
@@ -3515,7 +3559,7 @@ fun TocBottomSheetContent(
                         modifier = Modifier
                           .size(6.dp)
                           .clip(CircleShape)
-                          .background(accent)
+                          .background(if (pixelStyle) MaterialTheme.colorScheme.onSecondaryContainer else accent)
                       )
                       Spacer(modifier = Modifier.width(10.dp))
                     }
@@ -3523,7 +3567,11 @@ fun TocBottomSheetContent(
                       text = displayTitle,
                       style = MaterialTheme.typography.bodyMedium,
                       fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                      color = if (isCurrent) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                      color = when {
+                        isCurrent && pixelStyle -> MaterialTheme.colorScheme.onSecondaryContainer
+                        isCurrent -> MaterialTheme.colorScheme.onSurface
+                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                      },
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
                       modifier = Modifier.weight(1f)
@@ -3533,15 +3581,17 @@ fun TocBottomSheetContent(
                       Text(
                         text = "在读",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (pixelStyle) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                       )
                     }
                   }
-                  HorizontalDivider(
-                    modifier = Modifier.padding(start = 20.dp, end = 28.dp),
-                    thickness = 0.5.dp,
-                    color = hairline.copy(alpha = 0.6f)
-                  )
+                  if (!(pixelStyle && isCurrent)) {
+                    HorizontalDivider(
+                      modifier = Modifier.padding(start = 20.dp, end = 28.dp),
+                      thickness = 0.5.dp,
+                      color = hairline.copy(alpha = 0.6f)
+                    )
+                  }
                 }
               }
             }
@@ -3589,10 +3639,16 @@ fun TocBottomSheetContent(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 5.dp)
                     .clickable { onSelectBookmark(bm) },
-                  shape = RoundedCornerShape(14.dp),
-                  border = BorderStroke(0.5.dp, hairline),
+                  shape = RoundedCornerShape(if (pixelStyle) 20.dp else 14.dp),
+                  border = if (pixelStyle) null else BorderStroke(0.5.dp, hairline),
                   elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                  colors = CardDefaults.cardColors(
+                    containerColor = if (pixelStyle) {
+                      MaterialTheme.colorScheme.surfaceContainer
+                    } else {
+                      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                    }
+                  )
                 ) {
                   Row(
                     modifier = Modifier
@@ -3660,29 +3716,64 @@ fun TocBottomSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
               ) {
-                OutlinedButton(
-                  onClick = { onExportNotes(true) },
-                  shape = RoundedCornerShape(12.dp),
-                  border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
-                  modifier = Modifier
-                    .weight(1f)
-                    .testTag("export_notes_md_button")
-                ) {
-                  Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text("导出 Markdown", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                  onClick = { onExportNotes(false) },
-                  shape = RoundedCornerShape(12.dp),
-                  border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
-                  modifier = Modifier
-                    .weight(1f)
-                    .testTag("export_notes_txt_button")
-                ) {
-                  Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text("导出 TXT", fontSize = 12.sp)
+                if (pixelStyle) {
+                  Button(
+                    onClick = { onExportNotes(true) },
+                    shape = CircleShape,
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                      containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                      contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ),
+                    modifier = Modifier
+                      .weight(1f)
+                      .testTag("export_notes_md_button")
+                  ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("导出 Markdown", fontSize = 12.sp)
+                  }
+                  Button(
+                    onClick = { onExportNotes(false) },
+                    shape = CircleShape,
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                      containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                      contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ),
+                    modifier = Modifier
+                      .weight(1f)
+                      .testTag("export_notes_txt_button")
+                  ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("导出 TXT", fontSize = 12.sp)
+                  }
+                } else {
+                  OutlinedButton(
+                    onClick = { onExportNotes(true) },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                      .weight(1f)
+                      .testTag("export_notes_md_button")
+                  ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("导出 Markdown", fontSize = 12.sp)
+                  }
+                  OutlinedButton(
+                    onClick = { onExportNotes(false) },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                      .weight(1f)
+                      .testTag("export_notes_txt_button")
+                  ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("导出 TXT", fontSize = 12.sp)
+                  }
                 }
               }
 
@@ -3702,10 +3793,16 @@ fun TocBottomSheetContent(
                       .padding(horizontal = 16.dp, vertical = 5.dp)
                       .clickable { onSelectHighlight(hl) }
                       .testTag("toc_note_card_${hl.id}"),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(0.5.dp, hairline),
+                    shape = RoundedCornerShape(if (pixelStyle) 20.dp else 14.dp),
+                    border = if (pixelStyle) null else BorderStroke(0.5.dp, hairline),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                    colors = CardDefaults.cardColors(
+                      containerColor = if (pixelStyle) {
+                        MaterialTheme.colorScheme.surfaceContainer
+                      } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                      }
+                    )
                   ) {
                     Column(
                       modifier = Modifier

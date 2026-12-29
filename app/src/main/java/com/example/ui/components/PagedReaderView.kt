@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -84,6 +85,9 @@ import com.example.reader.engine.PagePaginator
 import com.example.reader.engine.ReaderPage
 import com.example.reader.engine.StyledReaderBlock
 import com.example.ui.theme.BrandIndigo
+import com.example.ui.theme.isPixelStyle
+import com.example.ui.theme.pixel_dark_primary
+import com.example.ui.theme.pixel_light_primary
 import com.example.viewmodel.PageTurnEvent
 import com.example.viewmodel.ScrollRestoreRequest
 import kotlinx.coroutines.Job
@@ -1616,9 +1620,14 @@ fun InBookTocLinkRow(
   onClick: () -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val pixelStyle = isPixelStyle
   val rowBg = textColor.copy(alpha = if (isDarkTheme) 0.07f else 0.045f)
   val borderColor = textColor.copy(alpha = if (isDarkTheme) 0.16f else 0.12f)
-  val accentColor = if (isDarkTheme) Color(0xFF93C5FD) else BrandIndigo
+  val accentColor = if (pixelStyle) {
+    if (isDarkTheme) pixel_dark_primary else pixel_light_primary
+  } else {
+    if (isDarkTheme) Color(0xFF93C5FD) else BrandIndigo
+  }
 
   Surface(
     color = rowBg,
@@ -1674,10 +1683,11 @@ fun PageWatermarkLayer(
       modifier = Modifier.fillMaxSize()
     )
   } else {
+    val baseWatermarkColor = if (isPixelStyle) MaterialTheme.colorScheme.primary else BrandIndigo
     Canvas(modifier = Modifier.fillMaxSize()) {
       val w = size.width
       val h = size.height
-      val waterColor = BrandIndigo.copy(alpha = (alpha * 0.45f).coerceIn(0.03f, 0.16f))
+      val waterColor = baseWatermarkColor.copy(alpha = (alpha * 0.45f).coerceIn(0.03f, 0.16f))
       drawCircle(
         color = waterColor,
         radius = w * 0.34f,

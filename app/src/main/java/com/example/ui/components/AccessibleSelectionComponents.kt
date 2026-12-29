@@ -110,10 +110,10 @@ fun AccessibleSegmentedControl(
             else -> Color.Transparent
           },
           shape = itemShape,
-          border = when {
-            isSelected && !pixelStyle -> BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline)
-            isSelected && pixelStyle -> BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-            else -> null
+          border = if (isSelected && !pixelStyle) {
+            BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline)
+          } else {
+            null
           },
           shadowElevation = if (isSelected && !pixelStyle) 1.dp else 0.dp,
           modifier = Modifier
@@ -174,15 +174,20 @@ fun AccessibleRadioOptionRow(
   showCheckmark: Boolean = !showRadioButton,
   titleFontFamily: FontFamily? = null,
   leadingContent: (@Composable () -> Unit)? = null,
-  shape: Shape = RoundedCornerShape(12.dp),
-  selectedContainerColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+  shape: Shape = if (isPixelStyle) RoundedCornerShape(16.dp) else RoundedCornerShape(12.dp),
+  selectedContainerColor: Color = if (isPixelStyle) {
+    MaterialTheme.colorScheme.secondaryContainer
+  } else {
+    MaterialTheme.colorScheme.surfaceVariant
+  },
   unselectedContainerColor: Color = Color.Transparent,
   selectedBorder: BorderStroke? = null,
   unselectedBorder: BorderStroke? = null,
   contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
   testTag: String? = null
 ) {
-  val accent = MaterialTheme.colorScheme.primary
+  val pixelStyle = isPixelStyle
+  val accent = if (pixelStyle && selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.primary
   Surface(
     color = if (selected) selectedContainerColor else unselectedContainerColor,
     shape = shape,
@@ -222,13 +227,21 @@ fun AccessibleRadioOptionRow(
           style = MaterialTheme.typography.bodyMedium,
           fontFamily = titleFontFamily,
           fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-          color = MaterialTheme.colorScheme.onSurface
+          color = if (pixelStyle && selected) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+          } else {
+            MaterialTheme.colorScheme.onSurface
+          }
         )
         if (!subtitle.isNullOrBlank()) {
           Text(
             text = subtitle,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = if (pixelStyle && selected) {
+              MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.80f)
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            }
           )
         }
       }
@@ -260,11 +273,19 @@ fun AccessibleSelectableCard(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
   mode: SelectableCardMode = SelectableCardMode.SINGLE_RADIO,
-  shape: Shape = RoundedCornerShape(14.dp),
-  containerColor: Color = if (selected) {
-    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+  shape: Shape = if (isPixelStyle) RoundedCornerShape(16.dp) else RoundedCornerShape(14.dp),
+  containerColor: Color = if (isPixelStyle) {
+    if (selected) {
+      MaterialTheme.colorScheme.secondaryContainer
+    } else {
+      MaterialTheme.colorScheme.surfaceContainerLow
+    }
   } else {
-    MaterialTheme.colorScheme.surface
+    if (selected) {
+      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+    } else {
+      MaterialTheme.colorScheme.surface
+    }
   },
   borderColor: Color = if (selected) {
     MaterialTheme.colorScheme.primary
@@ -276,6 +297,7 @@ fun AccessibleSelectableCard(
   testTag: String? = null,
   content: @Composable ColumnScope.() -> Unit
 ) {
+  val pixelStyle = isPixelStyle
   val selectionModifier = when (mode) {
     SelectableCardMode.SINGLE_RADIO -> Modifier.selectable(
       selected = selected,
@@ -292,10 +314,14 @@ fun AccessibleSelectableCard(
   Surface(
     color = containerColor,
     shape = shape,
-    border = BorderStroke(
-      width = if (selected) selectedBorderWidth else unselectedBorderWidth,
-      color = borderColor
-    ),
+    border = if (pixelStyle && !selected) {
+      null
+    } else {
+      BorderStroke(
+        width = if (selected) selectedBorderWidth else unselectedBorderWidth,
+        color = borderColor
+      )
+    },
     modifier = modifier
       .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
       .clip(shape)

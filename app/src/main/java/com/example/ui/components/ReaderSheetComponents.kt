@@ -315,12 +315,17 @@ fun InteractiveFastScrollbar(
           )
         }
     ) {
+      val pixelStyle = isPixelStyle
       Surface(
-        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.94f),
+        color = if (pixelStyle) {
+          MaterialTheme.colorScheme.inverseSurface
+        } else {
+          MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.94f)
+        },
         contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-        shape = RoundedCornerShape(14.dp),
-        shadowElevation = 6.dp,
-        border = BorderStroke(0.5.dp, hairline.copy(alpha = 0.25f)),
+        shape = if (pixelStyle) CircleShape else RoundedCornerShape(14.dp),
+        shadowElevation = if (pixelStyle) 2.dp else 6.dp,
+        border = if (pixelStyle) null else BorderStroke(0.5.dp, hairline.copy(alpha = 0.25f)),
         modifier = Modifier.widthIn(min = 96.dp, max = 210.dp)
       ) {
         Text(

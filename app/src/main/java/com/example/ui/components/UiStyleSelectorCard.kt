@@ -163,7 +163,7 @@ private fun UiStylePreviewOptionCard(
     targetValue = when {
       isSelected && pixelActive -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
       isSelected -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-      pixelActive -> MaterialTheme.colorScheme.surfaceContainerLowest
+      pixelActive -> MaterialTheme.colorScheme.surfaceContainerHigh
       else -> MaterialTheme.colorScheme.surface
     },
     animationSpec = tween(180),
