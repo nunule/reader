@@ -145,7 +145,8 @@ class ReaderViewModel internal constructor(
   private val bookDao: BookDao = db.bookDao(),
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
-  seedSampleBooksOnInit: Boolean = true
+  seedSampleBooksOnInit: Boolean = true,
+  private val progressDebounceMs: Long = SCROLL_PROGRESS_DEBOUNCE_MS
 ) : AndroidViewModel(application) {
   constructor(application: Application) : this(
     application = application,
@@ -153,6 +154,10 @@ class ReaderViewModel internal constructor(
   )
 
   private val prefsManager = PreferencesManager(application)
+
+  companion object {
+    internal const val SCROLL_PROGRESS_DEBOUNCE_MS = 500L
+  }
 
   // Navigation & Screen State
   private val _currentTab = MutableStateFlow(NavigationTab.BOOKSHELF)
@@ -367,8 +372,13 @@ class ReaderViewModel internal constructor(
   private var lastScrollRatioByChapter = mutableMapOf<Int, Float>()
   private var isTimerPaused: Boolean = false
   private var lastSavedScrollOffset: Int = -1
+  private var pendingScrollOffset: Int? = null
+  private var saveProgressJob: Job? = null
   private var saveSettingsJob: Job? = null
   private var saveProfileJob: Job? = null
+
+  internal val currentSessionScrolledChars: Int
+    get() = sessionScrolledChars
 
   init {
     if (seedSampleBooksOnInit) {
@@ -648,6 +658,9 @@ class ReaderViewModel internal constructor(
   }
 
   fun openBook(book: BookEntity) {
+    saveProgressJob?.cancel()
+    saveProgressJob = null
+    pendingScrollOffset = null
     chaptersJob?.cancel()
     chapterLoadJob?.cancel()
     bookmarksJob?.cancel()
@@ -745,7 +758,7 @@ class ReaderViewModel internal constructor(
     startReadingTimer()
   }
 
-  fun closeReader(currentScrollOffset: Int = lastSavedScrollOffset.coerceAtLeast(0)) {
+  fun closeReader(currentScrollOffset: Int = (pendingScrollOffset ?: lastSavedScrollOffset).coerceAtLeast(0)) {
     flushPendingPreferences()
     saveReadingProgress(currentScrollOffset, force = true)
     stopReadingTimer(flush = true)
@@ -774,7 +787,7 @@ class ReaderViewModel internal constructor(
     val chapter = _activeChapter.value ?: return
     val safeOffset = scrollOffset.coerceAtLeast(0)
 
-    // Track scroll-based character reading delta
+    // Track scroll-based character reading delta synchronously so reading statistics stay exact
     if (maxScroll > 0 && chapter.characterCount > 0) {
       val currentRatio = (safeOffset.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
       val prevRatio = lastScrollRatioByChapter[chapter.chapterIndex] ?: currentRatio
@@ -785,18 +798,45 @@ class ReaderViewModel internal constructor(
       lastScrollRatioByChapter[chapter.chapterIndex] = max(prevRatio, currentRatio)
     }
 
-    if (!force && kotlin.math.abs(safeOffset - lastSavedScrollOffset) < 60) return
-    lastSavedScrollOffset = safeOffset
+    if (force) {
+      saveProgressJob?.cancel()
+      saveProgressJob = null
+      pendingScrollOffset = null
+      commitScrollProgress(book, chapter.chapterIndex, safeOffset)
+      return
+    }
 
+    if (kotlin.math.abs(safeOffset - lastSavedScrollOffset) < 60 && pendingScrollOffset == null) return
+    pendingScrollOffset = safeOffset
+
+    val targetBookId = book.id
+    val targetChapterIndex = chapter.chapterIndex
+    saveProgressJob?.cancel()
+    saveProgressJob = viewModelScope.launch {
+      delay(progressDebounceMs)
+      val offsetToSave = pendingScrollOffset ?: return@launch
+      pendingScrollOffset = null
+      saveProgressJob = null
+      val currentBook = _activeBook.value
+      val currentChapter = _activeChapter.value
+      if (currentBook == null || currentBook.id != targetBookId || currentChapter?.chapterIndex != targetChapterIndex) {
+        return@launch
+      }
+      commitScrollProgress(currentBook, targetChapterIndex, offsetToSave)
+    }
+  }
+
+  private fun commitScrollProgress(book: BookEntity, chapterIndex: Int, safeOffset: Int) {
+    lastSavedScrollOffset = safeOffset
     val now = System.currentTimeMillis()
     val updated = book.copy(
-      currentChapterIndex = chapter.chapterIndex,
+      currentChapterIndex = chapterIndex,
       currentScrollOffset = safeOffset,
       lastReadAt = now
     )
     _activeBook.value = updated
-    viewModelScope.launch(Dispatchers.IO) {
-      bookDao.updateProgress(book.id, chapter.chapterIndex, safeOffset, now)
+    viewModelScope.launch(ioDispatcher) {
+      bookDao.updateProgress(book.id, chapterIndex, safeOffset, now)
     }
   }
 
@@ -862,6 +902,9 @@ class ReaderViewModel internal constructor(
     if (index !in summaries.indices) return
     val book = _activeBook.value ?: return
     val safeOffset = targetOffset.coerceAtLeast(0)
+    saveProgressJob?.cancel()
+    saveProgressJob = null
+    pendingScrollOffset = null
 
     if (isComicBookFormat(book.format)) {
       chapterLoadJob?.cancel()
@@ -1862,6 +1905,9 @@ class ReaderViewModel internal constructor(
 
   override fun onCleared() {
     super.onCleared()
+    saveProgressJob?.cancel()
+    saveProgressJob = null
+    pendingScrollOffset = null
     flushPendingPreferences()
     chaptersJob?.cancel()
     bookmarksJob?.cancel()
