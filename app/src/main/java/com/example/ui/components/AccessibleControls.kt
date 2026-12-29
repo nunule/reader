@@ -67,13 +67,7 @@ fun AccessibleSwitchRow(
   titleColor: Color = if (compact) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
   subtitleStyle: TextStyle = MaterialTheme.typography.labelSmall,
   contentPadding: PaddingValues = if (compact) PaddingValues(0.dp) else PaddingValues(vertical = 4.dp),
-  colors: SwitchColors = SwitchDefaults.colors(
-    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-    checkedTrackColor = MaterialTheme.colorScheme.primary,
-    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-    uncheckedBorderColor = Color.Transparent
-  ),
+  colors: SwitchColors = ReaderControlDefaults.switchColors(),
   switchTestTag: String? = null
 ) {
   val rowModifier = modifier

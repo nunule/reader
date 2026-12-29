@@ -25,13 +25,10 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BookSummary
 import com.example.ui.theme.PlusJakartaSansFontFamily
+import com.example.ui.theme.isPixelStyle
 import com.example.viewmodel.ShelfGroupKeys
 
 private val BUILT_IN_SHELF_GROUPS = setOf(
@@ -81,10 +79,9 @@ fun ShelfGroupManagerDialog(
     (customGroups + allGroups).filter { it.isNotBlank() && it !in BUILT_IN_SHELF_GROUPS && it != "已导入" }.distinct()
   }
 
-  AlertDialog(
+  ReaderAlertDialog(
     onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(22.dp),
-    containerColor = MaterialTheme.colorScheme.surface,
+    appleShape = RoundedCornerShape(22.dp),
     title = {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -120,7 +117,7 @@ fun ShelfGroupManagerDialog(
               .weight(1f)
               .testTag("new_group_name_input")
           )
-          Button(
+          ReaderDialogButton(
             onClick = {
               val trimmed = newGroupName.trim()
               if (trimmed.isNotEmpty()) {
@@ -129,7 +126,6 @@ fun ShelfGroupManagerDialog(
               }
             },
             enabled = newGroupName.trim().isNotEmpty(),
-            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.testTag("create_group_confirm_button")
           ) {
             Icon(Icons.Default.Add, contentDescription = "新建分组", modifier = Modifier.size(16.dp))
@@ -149,9 +145,9 @@ fun ShelfGroupManagerDialog(
         Spacer(modifier = Modifier.height(6.dp))
 
         if (editableGroups.isEmpty()) {
-          Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+          ReaderDialogCard(
+            appleColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            appleBorder = null,
             modifier = Modifier.fillMaxWidth()
           ) {
             Text(
@@ -162,10 +158,7 @@ fun ShelfGroupManagerDialog(
             )
           }
         } else {
-          Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+          ReaderDialogCard(
             modifier = Modifier.fillMaxWidth()
           ) {
             Column {
@@ -229,10 +222,9 @@ fun ShelfGroupManagerDialog(
   )
 
   renamingTarget?.let { oldName ->
-    AlertDialog(
+    ReaderAlertDialog(
       onDismissRequest = { renamingTarget = null },
-      shape = RoundedCornerShape(20.dp),
-      containerColor = MaterialTheme.colorScheme.surface,
+      appleShape = RoundedCornerShape(20.dp),
       title = { Text("重命名分组", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading()) },
       text = {
         OutlinedTextField(
@@ -245,7 +237,7 @@ fun ShelfGroupManagerDialog(
         )
       },
       confirmButton = {
-        Button(
+        ReaderDialogButton(
           onClick = {
             onRenameGroup(oldName, renameInput)
             renamingTarget = null
@@ -284,10 +276,9 @@ fun EditBookMetadataDialog(
     availableGroups.filter { it != ShelfGroupKeys.ALL && it != ShelfGroupKeys.FAVORITES }.distinct()
   }
 
-  AlertDialog(
+  ReaderAlertDialog(
     onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(22.dp),
-    containerColor = MaterialTheme.colorScheme.surface,
+    appleShape = RoundedCornerShape(22.dp),
     title = {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -354,12 +345,15 @@ fun EditBookMetadataDialog(
                 selected = isSelected,
                 onClick = { category = group },
                 label = { Text(group, fontSize = 11.sp) },
-                shape = CircleShape,
-                colors = FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = MaterialTheme.colorScheme.primary,
-                  selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                shape = ReaderControlDefaults.filterChipShape(appleShape = CircleShape),
+                colors = ReaderControlDefaults.filterChipColors(
+                  appleSelectedContainerColor = MaterialTheme.colorScheme.primary,
+                  appleSelectedLabelColor = MaterialTheme.colorScheme.onPrimary
                 ),
-                border = null
+                border = ReaderControlDefaults.filterChipBorder(
+                  selected = isSelected,
+                  appleBorder = null
+                )
               )
             }
           }
@@ -367,12 +361,11 @@ fun EditBookMetadataDialog(
       }
     },
     confirmButton = {
-      Button(
+      ReaderDialogButton(
         onClick = {
           val resolvedCategory = if (category.trim() == ShelfGroupKeys.UNGROUPED) "已导入" else category.trim()
           onSave(title, author, resolvedCategory)
         },
-        shape = RoundedCornerShape(12.dp),
         modifier = Modifier.testTag("save_book_metadata_button")
       ) {
         Text("保存", fontWeight = FontWeight.Medium)
@@ -400,10 +393,10 @@ fun BatchMoveGroupDialog(
     availableGroups.filter { it != ShelfGroupKeys.ALL && it != ShelfGroupKeys.FAVORITES }.distinct()
   }
 
-  AlertDialog(
+  val pixelStyle = isPixelStyle
+  ReaderAlertDialog(
     onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(22.dp),
-    containerColor = MaterialTheme.colorScheme.surface,
+    appleShape = RoundedCornerShape(22.dp),
     title = {
       Text("移动 $selectedCount 本书至分组", fontWeight = FontWeight.SemiBold, modifier = Modifier.semanticHeading())
     },
@@ -422,9 +415,9 @@ fun BatchMoveGroupDialog(
             AssistChip(
               onClick = { onSelectGroup(group) },
               label = { Text(group, fontSize = 12.sp) },
-              shape = CircleShape,
+              shape = if (pixelStyle) RoundedCornerShape(10.dp) else CircleShape,
               colors = AssistChipDefaults.assistChipColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                containerColor = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceVariant,
                 labelColor = MaterialTheme.colorScheme.onSurface
               ),
               border = null
@@ -448,7 +441,7 @@ fun BatchMoveGroupDialog(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.weight(1f)
           )
-          Button(
+          ReaderDialogButton(
             onClick = {
               val trimmed = customName.trim()
               if (trimmed.isNotEmpty()) {
@@ -456,7 +449,6 @@ fun BatchMoveGroupDialog(
               }
             },
             enabled = customName.trim().isNotEmpty(),
-            shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
               containerColor = MaterialTheme.colorScheme.primary,
               contentColor = MaterialTheme.colorScheme.onPrimary

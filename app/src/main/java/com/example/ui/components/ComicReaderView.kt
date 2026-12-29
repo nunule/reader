@@ -103,6 +103,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.BookEntity
+import com.example.ui.theme.isPixelStyle
 import com.example.data.ChapterEntity
 import com.example.parser.PdfPageBitmapCache
 import com.example.preferences.ComicReadingMode
@@ -800,6 +801,8 @@ fun ComicReaderView(
       }
     }
 
+    val pixelStyle = isPixelStyle
+
     // Top Floating Capsule HUD
     AnimatedVisibility(
       visible = showControls,
@@ -811,10 +814,14 @@ fun ComicReaderView(
         .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
       Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-        shape = RoundedCornerShape(22.dp),
-        shadowElevation = 6.dp,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
+        color = if (pixelStyle) {
+          MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+          MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
+        },
+        shape = RoundedCornerShape(if (pixelStyle) 26.dp else 22.dp),
+        shadowElevation = if (pixelStyle) 3.dp else 6.dp,
+        border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
       ) {
         Row(
@@ -888,7 +895,11 @@ fun ComicReaderView(
             Icon(
               imageVector = if (book.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
               contentDescription = if (book.isFavorite) "取消收藏" else "收藏漫画",
-              tint = if (book.isFavorite) BrandCoral else MaterialTheme.colorScheme.onSurface
+              tint = if (book.isFavorite) {
+                if (pixelStyle) MaterialTheme.colorScheme.error else BrandCoral
+              } else {
+                MaterialTheme.colorScheme.onSurface
+              }
             )
           }
         }
@@ -906,10 +917,14 @@ fun ComicReaderView(
         .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
       Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-        shape = RoundedCornerShape(24.dp),
-        shadowElevation = 8.dp,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
+        color = if (pixelStyle) {
+          MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+          MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
+        },
+        shape = RoundedCornerShape(if (pixelStyle) 28.dp else 24.dp),
+        shadowElevation = if (pixelStyle) 4.dp else 8.dp,
+        border = if (pixelStyle) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
       ) {
         Column(
@@ -1185,9 +1200,14 @@ fun ComicZoomPanControlBar(
   val panUpLabel = stringResource(R.string.a11y_comic_pan_up)
   val panDownLabel = stringResource(R.string.a11y_comic_pan_down)
 
+  val pixelStyle = isPixelStyle
   Surface(
-    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-    shape = RoundedCornerShape(16.dp),
+    color = if (pixelStyle) {
+      MaterialTheme.colorScheme.surfaceContainer
+    } else {
+      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    },
+    shape = RoundedCornerShape(if (pixelStyle) 20.dp else 16.dp),
     modifier = modifier
       .fillMaxWidth()
       .testTag("comic_zoom_pan_bar")

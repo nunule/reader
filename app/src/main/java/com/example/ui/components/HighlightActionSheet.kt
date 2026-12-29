@@ -34,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.HighlightEntity
 import com.example.preferences.ReaderSettings
+import com.example.ui.theme.isPixelStyle
 
 data class SentenceSpan(
   val text: String,
@@ -238,6 +240,7 @@ fun HighlightActionSheetContent(
     Spacer(modifier = Modifier.height(10.dp))
 
     // Selectable sentence chips
+    val pixelStyle = isPixelStyle
     val highlightTint = ReaderSettings.parseColorSafe(selectedColorHex)
     val selectedChipAlpha = if (isDark) 0.24f else 0.42f
     Column(
@@ -259,8 +262,14 @@ fun HighlightActionSheetContent(
             }
           },
           mode = SelectableCardMode.MULTI_CHECKBOX,
-          shape = RoundedCornerShape(12.dp),
-          containerColor = if (isSelected) highlightTint.copy(alpha = selectedChipAlpha) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+          shape = RoundedCornerShape(if (pixelStyle) 20.dp else 12.dp),
+          containerColor = if (isSelected) {
+            highlightTint.copy(alpha = selectedChipAlpha)
+          } else if (pixelStyle) {
+            MaterialTheme.colorScheme.surfaceContainer
+          } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+          },
           borderColor = if (isSelected) MaterialTheme.colorScheme.primary else hairline,
           selectedBorderWidth = 1.2.dp,
           unselectedBorderWidth = 0.5.dp,
@@ -326,18 +335,37 @@ fun HighlightActionSheetContent(
         modifier = Modifier.weight(1f, fill = false)
       )
 
-      OutlinedButton(
-        onClick = {
-          clipboard.setText(AnnotatedString(resolvedSelection.third))
-          onCopied()
-        },
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier.testTag("highlight_copy_button")
-      ) {
-        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-        Spacer(modifier = Modifier.width(4.dp))
-        Text("复制", fontSize = 12.sp)
+      if (pixelStyle) {
+        Button(
+          onClick = {
+            clipboard.setText(AnnotatedString(resolvedSelection.third))
+            onCopied()
+          },
+          shape = CircleShape,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+          ),
+          modifier = Modifier.testTag("highlight_copy_button")
+        ) {
+          Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("复制", fontSize = 12.sp)
+        }
+      } else {
+        OutlinedButton(
+          onClick = {
+            clipboard.setText(AnnotatedString(resolvedSelection.third))
+            onCopied()
+          },
+          shape = RoundedCornerShape(12.dp),
+          border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
+          modifier = Modifier.testTag("highlight_copy_button")
+        ) {
+          Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("复制", fontSize = 12.sp)
+        }
       }
     }
 
@@ -349,7 +377,17 @@ fun HighlightActionSheetContent(
       label = { Text("写下想法或批注（可选）", fontSize = 13.sp) },
       minLines = 2,
       maxLines = 4,
-      shape = RoundedCornerShape(14.dp),
+      shape = RoundedCornerShape(if (pixelStyle) 20.dp else 14.dp),
+      colors = if (pixelStyle) {
+        OutlinedTextFieldDefaults.colors(
+          focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+          unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+          unfocusedBorderColor = Color.Transparent,
+          focusedBorderColor = MaterialTheme.colorScheme.primary
+        )
+      } else {
+        OutlinedTextFieldDefaults.colors()
+      },
       modifier = Modifier
         .fillMaxWidth()
         .testTag("highlight_note_input")
@@ -363,16 +401,32 @@ fun HighlightActionSheetContent(
       verticalAlignment = Alignment.CenterVertically
     ) {
       if (existingHighlight != null && onDelete != null) {
-        OutlinedButton(
-          onClick = { onDelete(existingHighlight) },
-          shape = RoundedCornerShape(12.dp),
-          border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.80f)),
-          colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-          modifier = Modifier.testTag("highlight_delete_button")
-        ) {
-          Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(modifier = Modifier.width(4.dp))
-          Text("删除", fontSize = 13.sp)
+        if (pixelStyle) {
+          Button(
+            onClick = { onDelete(existingHighlight) },
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+              containerColor = MaterialTheme.colorScheme.errorContainer,
+              contentColor = MaterialTheme.colorScheme.onErrorContainer
+            ),
+            modifier = Modifier.testTag("highlight_delete_button")
+          ) {
+            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("删除", fontSize = 13.sp)
+          }
+        } else {
+          OutlinedButton(
+            onClick = { onDelete(existingHighlight) },
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.80f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            modifier = Modifier.testTag("highlight_delete_button")
+          ) {
+            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("删除", fontSize = 13.sp)
+          }
         }
       }
 
@@ -388,7 +442,7 @@ fun HighlightActionSheetContent(
           )
         },
         enabled = resolvedSelection.third.isNotBlank(),
-        shape = RoundedCornerShape(12.dp),
+        shape = if (pixelStyle) CircleShape else RoundedCornerShape(12.dp),
         modifier = Modifier
           .weight(1f)
           .testTag("highlight_save_button")

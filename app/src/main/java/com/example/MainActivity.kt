@@ -1,9 +1,11 @@
 package com.example
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -67,6 +69,17 @@ class MainActivity : ComponentActivity() {
         AppThemeMode.SYSTEM -> isSystemInDarkTheme()
         AppThemeMode.LIGHT -> false
         AppThemeMode.DARK -> true
+      }
+      LaunchedEffect(darkTheme) {
+        val barStyle = if (darkTheme) {
+          SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+          SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        }
+        enableEdgeToEdge(
+          statusBarStyle = barStyle,
+          navigationBarStyle = barStyle
+        )
       }
       ReaderLifeTheme(darkTheme = darkTheme, uiStyle = settings.appUiStyle) {
         ReaderLifeApp(viewModel = viewModel)
@@ -173,7 +186,7 @@ fun ReaderLifeApp(viewModel: ReaderViewModel) {
             snackbarData = data,
             containerColor = MaterialTheme.colorScheme.inverseSurface,
             contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-            actionColor = if (isPixel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.inversePrimary
+            actionColor = MaterialTheme.colorScheme.inversePrimary
           )
         }
 

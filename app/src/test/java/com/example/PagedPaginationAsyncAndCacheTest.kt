@@ -32,6 +32,8 @@ import com.example.ui.components.PaginationLayoutMetrics
 import com.example.viewmodel.ScrollRestoreRequest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -328,9 +330,10 @@ class PagedPaginationAsyncAndCacheTest {
       val ch2 = buildIllustratedChapterBlocks(2, images, paragraphCount = 30)
       EpubImageCache.clearAll()
 
+      val cache = ChapterPageCache(maxEntries = 8)
       val paginatedTitles = Collections.synchronizedList(mutableListOf<String>())
       val coordinator = PagedPaginationCoordinator(
-        cache = ChapterPageCache(maxEntries = 8),
+        cache = cache,
         onPaginateCompute = { key -> paginatedTitles.add(key.title) }
       )
 
@@ -368,7 +371,9 @@ class PagedPaginationAsyncAndCacheTest {
       // Wait for Chapter 0 (active) + Chapter 1 (nextBoundarySlot) to be paginated & cached
       composeTestRule.waitForIdle()
       composeTestRule.waitUntil(timeoutMillis = 5_000) {
-        paginatedTitles.contains("第一章 启程") && paginatedTitles.contains("第二章 归航")
+        paginatedTitles.contains("第一章 启程") &&
+          paginatedTitles.contains("第二章 归航") &&
+          cache.size() >= 2
       }
       assertEquals(1, paginatedTitles.count { it == "第一章 启程" })
       assertEquals(1, paginatedTitles.count { it == "第二章 归航" })
@@ -377,7 +382,7 @@ class PagedPaginationAsyncAndCacheTest {
       chapterIndex = 1
       composeTestRule.waitForIdle()
       composeTestRule.waitUntil(timeoutMillis = 5_000) {
-        paginatedTitles.contains("第三章 彼岸")
+        paginatedTitles.contains("第三章 彼岸") && cache.size() >= 3
       }
 
       assertEquals("Turning into pre-paginated Chapter 1 must not re-paginate it", 1, paginatedTitles.count { it == "第二章 归航" })
@@ -385,6 +390,52 @@ class PagedPaginationAsyncAndCacheTest {
       assertEquals("Adjacent Chapter 2 should be pre-paginated once", 1, paginatedTitles.count { it == "第三章 彼岸" })
     } finally {
       tempDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun paginateChapter_deduplicatesConcurrentInFlightRequestsForSameKey() {
+    var measurer: TextMeasurer? = null
+    composeTestRule.setContent { measurer = rememberTextMeasurer() }
+    composeTestRule.waitForIdle()
+    val textMeasurer = measurer!!
+
+    val started = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val computeCount = AtomicInteger(0)
+    val coordinator = PagedPaginationCoordinator(
+      preloadImageRatios = { _, _ -> },
+      onPaginateCompute = {
+        computeCount.incrementAndGet()
+        started.complete(Unit)
+        runBlocking { release.await() }
+      }
+    )
+
+    val key = ChapterPaginationKey.create(
+      title = "并发去重测试",
+      styledBlocks = null,
+      renderedContent = AnnotatedString("第一段：验证同一章节并发分页时只计算一次并复用结果。\n\n".repeat(40)),
+      metrics = sampleMetrics()
+    )
+
+    runBlocking {
+      val first = async(Dispatchers.Default) {
+        coordinator.paginateChapter(key, textMeasurer)
+      }
+      started.await()
+      val second = async(Dispatchers.Default) {
+        coordinator.paginateChapter(key, textMeasurer)
+      }
+      // Give the second caller a moment to attach to the in-flight request before releasing
+      delay(50)
+      release.complete(Unit)
+
+      val pages1 = first.await()
+      val pages2 = second.await()
+      assertEquals("Concurrent requests for the same key must compute only once", 1, computeCount.get())
+      assertEquals(pages1, pages2)
+      assertEquals(pages1, coordinator.getCached(key))
     }
   }
 

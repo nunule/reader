@@ -9,6 +9,26 @@ import com.example.ui.theme.DarkColorScheme
 import com.example.ui.theme.LightColorScheme
 import com.example.ui.theme.PixelDarkColorScheme
 import com.example.ui.theme.PixelLightColorScheme
+import com.example.ui.theme.pixel_dark_error
+import com.example.ui.theme.pixel_dark_errorContainer
+import com.example.ui.theme.pixel_dark_inversePrimary
+import com.example.ui.theme.pixel_dark_onError
+import com.example.ui.theme.pixel_dark_onErrorContainer
+import com.example.ui.theme.pixel_dark_primary
+import com.example.ui.theme.pixel_dark_scrim
+import com.example.ui.theme.pixel_dark_surfaceBright
+import com.example.ui.theme.pixel_dark_surfaceDim
+import com.example.ui.theme.pixel_dark_surfaceTint
+import com.example.ui.theme.pixel_light_error
+import com.example.ui.theme.pixel_light_errorContainer
+import com.example.ui.theme.pixel_light_inversePrimary
+import com.example.ui.theme.pixel_light_onError
+import com.example.ui.theme.pixel_light_onErrorContainer
+import com.example.ui.theme.pixel_light_primary
+import com.example.ui.theme.pixel_light_scrim
+import com.example.ui.theme.pixel_light_surfaceBright
+import com.example.ui.theme.pixel_light_surfaceDim
+import com.example.ui.theme.pixel_light_surfaceTint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -130,8 +150,7 @@ class ThemeContrastGuardrailTest {
       assertContrastAtLeast("$n inverseOnSurface/inverseSurface", s.inverseOnSurface, s.inverseSurface, 4.5)
 
       // Snackbar actionColor on inverseSurface (>= 4.5:1)
-      val snackbarAction = if (theme.isPixel) s.primaryContainer else s.inversePrimary
-      assertContrastAtLeast("$n snackbarAction/inverseSurface", snackbarAction, s.inverseSurface, 4.5)
+      assertContrastAtLeast("$n inversePrimary/inverseSurface", s.inversePrimary, s.inverseSurface, 4.5)
 
       // Non-text UI boundaries: outline token (>= 3.0:1)
       assertContrastAtLeast("$n outline/surface", s.outline, s.surface, 3.0)
@@ -288,6 +307,62 @@ class ThemeContrastGuardrailTest {
       val (fg, bg) = pair
       assertContrastAtLeast("$canvasName icon(0.55)", fg.copy(alpha = 0.55f), bg, 3.0)
       assertContrastAtLeast("$canvasName text(0.70)", fg.copy(alpha = 0.70f), bg, 4.5)
+    }
+  }
+
+  @Test
+  fun pixelMaterialYou_explicitTokensAndSurfaceContrast_meetWcagAA() {
+    // Verify all 9 previously missing Pixel light M3 roles are explicitly wired
+    assertEquals(pixel_light_inversePrimary, PixelLightColorScheme.inversePrimary)
+    assertEquals(pixel_light_surfaceDim, PixelLightColorScheme.surfaceDim)
+    assertEquals(pixel_light_surfaceBright, PixelLightColorScheme.surfaceBright)
+    assertEquals(pixel_light_error, PixelLightColorScheme.error)
+    assertEquals(pixel_light_onError, PixelLightColorScheme.onError)
+    assertEquals(pixel_light_errorContainer, PixelLightColorScheme.errorContainer)
+    assertEquals(pixel_light_onErrorContainer, PixelLightColorScheme.onErrorContainer)
+    assertEquals(pixel_light_scrim, PixelLightColorScheme.scrim)
+    assertEquals(pixel_light_surfaceTint, PixelLightColorScheme.surfaceTint)
+
+    // Verify all 9 previously missing Pixel dark M3 roles are explicitly wired
+    assertEquals(pixel_dark_inversePrimary, PixelDarkColorScheme.inversePrimary)
+    assertEquals(pixel_dark_surfaceDim, PixelDarkColorScheme.surfaceDim)
+    assertEquals(pixel_dark_surfaceBright, PixelDarkColorScheme.surfaceBright)
+    assertEquals(pixel_dark_error, PixelDarkColorScheme.error)
+    assertEquals(pixel_dark_onError, PixelDarkColorScheme.onError)
+    assertEquals(pixel_dark_errorContainer, PixelDarkColorScheme.errorContainer)
+    assertEquals(pixel_dark_onErrorContainer, PixelDarkColorScheme.onErrorContainer)
+    assertEquals(pixel_dark_scrim, PixelDarkColorScheme.scrim)
+    assertEquals(pixel_dark_surfaceTint, PixelDarkColorScheme.surfaceTint)
+
+    for (theme in appThemes.filter { it.isPixel }) {
+      val s = theme.scheme
+      val n = theme.name
+
+      // Error and container roles (>= 4.5:1)
+      assertContrastAtLeast("$n onError/error", s.onError, s.error, 4.5)
+      assertContrastAtLeast("$n onErrorContainer/errorContainer", s.onErrorContainer, s.errorContainer, 4.5)
+      assertContrastAtLeast("$n onSecondaryContainer/secondaryContainer", s.onSecondaryContainer, s.secondaryContainer, 4.5)
+      assertContrastAtLeast("$n onTertiaryContainer/tertiaryContainer", s.onTertiaryContainer, s.tertiaryContainer, 4.5)
+
+      // Profile "本地私密" pill on primaryContainer
+      val privacyPillBg = compositeOver(s.onPrimaryContainer.copy(alpha = 0.12f), s.primaryContainer)
+      assertContrastAtLeast("$n profilePrivacyPill/primaryContainer", s.onPrimaryContainer, privacyPillBg, 4.5)
+
+      // Profile edit button & selected bookshelf list format badge (primary / onPrimary)
+      assertContrastAtLeast("$n pixelPrimaryBadge", s.onPrimary, s.primary, 4.5)
+
+      // StatsScreen zero-day streak pill (onSurfaceVariant on surfaceContainerHigh)
+      assertContrastAtLeast("$n zeroDayStreakPill", s.onSurfaceVariant, s.surfaceContainerHigh, 4.5)
+
+      // StatsScreen goal ring active arc vs soft track (0.16f) over primaryContainer
+      val goalRingTrack = compositeOver(s.onPrimaryContainer.copy(alpha = 0.16f), s.primaryContainer)
+      assertContrastAtLeast("$n goalRingArc/softTrack", s.primary, goalRingTrack, 3.0)
+    }
+
+    // Pixel TOC links on dark & light reading papers (>= 4.5:1)
+    assertContrastAtLeast("Pixel TOC link on DARK paper", pixel_dark_primary, ReaderTheme.DARK.backgroundColor, 4.5)
+    for (paper in listOf(ReaderTheme.LIGHT, ReaderTheme.PARCHMENT, ReaderTheme.BAMBOO)) {
+      assertContrastAtLeast("Pixel TOC link on ${paper.name} paper", pixel_light_primary, paper.backgroundColor, 4.5)
     }
   }
 }
