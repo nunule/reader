@@ -18,7 +18,6 @@ import java.util.zip.ZipInputStream
  */
 object CbzComicParser {
   private const val MAX_IMAGE_ENTRIES = 5_000
-  private const val MAX_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L // 2 GB guard for high-res manga
   private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
 
   private data class ExtractedPage(
@@ -31,60 +30,98 @@ object CbzComicParser {
     filename: String,
     imageOutputDir: File
   ): ParsedBook {
-    if (!imageOutputDir.exists()) imageOutputDir.mkdirs()
+    val dirExistedBefore = imageOutputDir.exists()
+    if (!dirExistedBefore) imageOutputDir.mkdirs()
     val canonicalRoot = imageOutputDir.canonicalPath + File.separator
 
     val pages = mutableListOf<ExtractedPage>()
+    val createdFiles = mutableListOf<File>()
+    var totalEntries = 0
     var totalBytes = 0L
     var index = 0
-    val buffer = ByteArray(32 * 1024)
+    val buffer = ByteArray(ParserLimits.DEFAULT_BUFFER_SIZE)
 
-    ZipInputStream(java.io.BufferedInputStream(inputStream, 64 * 1024)).use { zis ->
-      var entry = zis.nextEntry
-      while (entry != null) {
-        if (!entry.isDirectory) {
-          val rawName = entry.name.replace('\\', '/').trim()
-          val segments = rawName.split('/').filter { it.isNotEmpty() && it != "." }
-          val isTraversal = rawName.startsWith("/") || rawName.contains('\u0000') || segments.any { it == ".." }
-          if (isTraversal) {
-            throw SecurityException("检测到非法压缩包路径：${entry.name}")
+    fun accountExtractedBytes(delta: Int) {
+      totalBytes += delta
+      if (totalBytes > ParserLimits.MAX_TOTAL_EXTRACTED_BYTES) {
+        throw IllegalArgumentException("漫画压缩包解压体积超出安全限制")
+      }
+    }
+
+    try {
+      ZipInputStream(java.io.BufferedInputStream(inputStream, 64 * 1024)).use { zis ->
+        var entry = zis.nextEntry
+        while (entry != null) {
+          totalEntries++
+          if (totalEntries > ParserLimits.MAX_TOTAL_ZIP_ENTRIES) {
+            throw IllegalArgumentException("漫画压缩包条目数量超出安全限制（最多 ${ParserLimits.MAX_TOTAL_ZIP_ENTRIES} 个条目）")
           }
-          val fileName = segments.lastOrNull().orEmpty()
-          val isHiddenOrMeta = segments.any { it.startsWith("__MACOSX") || it.startsWith(".") }
-          val ext = fileName.substringAfterLast('.', "").lowercase()
 
-          if (!isHiddenOrMeta && ext in IMAGE_EXTENSIONS) {
-            if (pages.size >= MAX_IMAGE_ENTRIES) {
-              throw IllegalArgumentException("漫画压缩包图片数量超出上限")
+          var consumedEntry = false
+          if (!entry.isDirectory) {
+            val rawName = entry.name.replace('\\', '/').trim()
+            val segments = rawName.split('/').filter { it.isNotEmpty() && it != "." }
+            val isTraversal = rawName.startsWith("/") || rawName.contains('\u0000') || segments.any { it == ".." }
+            if (isTraversal) {
+              throw SecurityException("检测到非法压缩包路径：${entry.name}")
             }
-            val safeOutName = "cbz_%04d.%s".format(index++, ext)
-            val dest = File(imageOutputDir, safeOutName)
-            if (!dest.canonicalPath.startsWith(canonicalRoot)) {
-              throw SecurityException("检测到非法输出路径：$safeOutName")
-            }
-            var entryBytes = 0L
-            FileOutputStream(dest).use { out ->
-              while (true) {
-                val read = zis.read(buffer)
-                if (read <= 0) break
-                entryBytes += read
-                totalBytes += read
-                if (totalBytes > MAX_TOTAL_BYTES) {
-                  throw IllegalArgumentException("漫画压缩包解压体积超出安全限制")
+            val fileName = segments.lastOrNull().orEmpty()
+            val isHiddenOrMeta = segments.any { it.startsWith("__MACOSX") || it.startsWith(".") }
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+
+            if (!isHiddenOrMeta && ext in IMAGE_EXTENSIONS) {
+              if (pages.size >= MAX_IMAGE_ENTRIES) {
+                throw IllegalArgumentException("漫画压缩包图片数量超出上限")
+              }
+              val safeOutName = "cbz_%04d.%s".format(index++, ext)
+              val dest = File(imageOutputDir, safeOutName)
+              if (!dest.canonicalPath.startsWith(canonicalRoot)) {
+                throw SecurityException("检测到非法输出路径：$safeOutName")
+              }
+              createdFiles.add(dest)
+              val entryBytes = try {
+                FileOutputStream(dest).use { out ->
+                  ParserLimits.copyStreamBoundedOrThrow(
+                    inputStream = zis,
+                    outputStream = out,
+                    maxBytes = ParserLimits.MAX_SINGLE_IMAGE_BYTES,
+                    limitErrorMessage = "单张漫画图片体积超出安全限制（最大 ${ParserLimits.MAX_SINGLE_IMAGE_BYTES / (1024L * 1024L)} MB）",
+                    buffer = buffer,
+                    onBytesRead = ::accountExtractedBytes
+                  )
                 }
-                out.write(buffer, 0, read)
+              } catch (t: Throwable) {
+                dest.delete()
+                throw t
+              }
+              consumedEntry = true
+              if (entryBytes > 0L) {
+                pages.add(ExtractedPage(sortPath = segments.joinToString("/"), file = dest))
+              } else {
+                dest.delete()
+                createdFiles.remove(dest)
               }
             }
-            if (entryBytes > 0L) {
-              pages.add(ExtractedPage(sortPath = segments.joinToString("/"), file = dest))
-            } else {
-              dest.delete()
-            }
           }
+          if (!consumedEntry) {
+            ParserLimits.drainStreamBoundedOrThrow(
+              inputStream = zis,
+              maxBytes = ParserLimits.MAX_TOTAL_EXTRACTED_BYTES,
+              limitErrorMessage = "漫画压缩包解压体积超出安全限制",
+              buffer = buffer,
+              onBytesRead = ::accountExtractedBytes
+            )
+          }
+          zis.closeEntry()
+          entry = zis.nextEntry
         }
-        zis.closeEntry()
-        entry = zis.nextEntry
       }
+    } catch (t: Throwable) {
+      createdFiles.forEach { it.delete() }
+      if (!dirExistedBefore) {
+        imageOutputDir.deleteRecursively()
+      }
+      throw t
     }
 
     if (pages.isEmpty()) {

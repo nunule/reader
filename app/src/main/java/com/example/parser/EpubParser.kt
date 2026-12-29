@@ -9,10 +9,14 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.StringReader
 import java.net.URLDecoder
 import java.nio.charset.Charset
 import java.util.regex.Pattern
 import java.util.zip.ZipInputStream
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
+import org.xmlpull.v1.XmlPullParserFactory
 
 object EpubParser {
 
@@ -26,10 +30,7 @@ object EpubParser {
   private val ANCHOR_ID_REGEX = Regex("(?i)\\b(?:id|name)\\s*=\\s*[\"']([^\"']+)[\"']")
   private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
   private val TEXT_DOCUMENT_EXTENSIONS = setOf("xml", "opf", "ncx", "xhtml", "html", "htm", "txt")
-  private const val MAX_SINGLE_TEXT_ENTRY_BYTES = 16 * 1024 * 1024 // 16 MB per XML/XHTML document
-  private const val MAX_IN_MEMORY_IMAGE_BYTES = 8 * 1024 * 1024 // 8 MB when imageOutputDir == null
   private const val MAX_DISK_IMAGE_ENTRIES = 6_000
-  private const val MAX_TOTAL_EXTRACTED_BYTES = 2L * 1024L * 1024L * 1024L // 2 GB safety guard
   private const val MAX_RAW_COVER_FALLBACK_BYTES = 512 * 1024 // 512 KB cap for SQLite CursorWindow safety
 
   private class EntryIndex(val paths: Set<String>) {
@@ -82,15 +83,36 @@ object EpubParser {
     val textEntries = linkedMapOf<String, ByteArray>()
     val diskImages = linkedMapOf<String, File>()
     val allPaths = linkedSetOf<String>()
+    val createdDiskFiles = mutableListOf<File>()
     var imageCounter = 0
+    var totalEntries = 0
+    var totalInMemoryBytes = 0L
     var totalExtractedBytes = 0L
 
+    val dirExistedBefore = imageOutputDir?.exists() == true
     val canonicalOutputRoot: String? = if (imageOutputDir != null) {
-      if (!imageOutputDir.exists()) imageOutputDir.mkdirs()
+      if (!dirExistedBefore) imageOutputDir.mkdirs()
       imageOutputDir.canonicalPath + File.separator
     } else null
 
-    val buffer = ByteArray(32 * 1024)
+    val buffer = ByteArray(ParserLimits.DEFAULT_BUFFER_SIZE)
+
+    fun accountExtractedBytes(delta: Int) {
+      if (delta <= 0) return
+      totalExtractedBytes += delta
+      if (totalExtractedBytes > ParserLimits.MAX_TOTAL_EXTRACTED_BYTES) {
+        throw IllegalArgumentException("EPUB 解压体积超出安全限制")
+      }
+    }
+
+    fun accountInMemoryBytes(delta: Int) {
+      if (delta <= 0) return
+      totalInMemoryBytes += delta
+      if (totalInMemoryBytes > ParserLimits.MAX_TOTAL_IN_MEMORY_BYTES) {
+        throw IllegalArgumentException("EPUB 文本或内存资源体积超出安全限制")
+      }
+      accountExtractedBytes(delta)
+    }
 
     fun writeStreamToDiskImage(zipPath: String, extHint: String, prefixBytes: ByteArray?, prefixLen: Int, zis: ZipInputStream) {
       val outDir = imageOutputDir ?: return
@@ -103,85 +125,129 @@ object EpubParser {
       if (!outFile.canonicalPath.startsWith(rootPrefix)) {
         throw SecurityException("检测到非法图片输出路径：${outFile.name}")
       }
-      var written = 0L
-      FileOutputStream(outFile).use { fos ->
-        if (prefixBytes != null && prefixLen > 0) {
-          fos.write(prefixBytes, 0, prefixLen)
-          written += prefixLen
-          totalExtractedBytes += prefixLen
-        }
-        while (true) {
-          val read = zis.read(buffer)
-          if (read <= 0) break
-          written += read
-          totalExtractedBytes += read
-          if (totalExtractedBytes > MAX_TOTAL_EXTRACTED_BYTES) {
-            throw IllegalArgumentException("EPUB 解压体积超出安全限制")
+      createdDiskFiles.add(outFile)
+      val written = try {
+        FileOutputStream(outFile).use { fos ->
+          if (prefixBytes != null && prefixLen > 0) {
+            if (prefixLen.toLong() > ParserLimits.MAX_SINGLE_IMAGE_BYTES) {
+              throw IllegalArgumentException("EPUB 单张图片体积超出安全限制（最大 ${ParserLimits.MAX_SINGLE_IMAGE_BYTES / (1024L * 1024L)} MB）")
+            }
+            accountExtractedBytes(prefixLen)
+            fos.write(prefixBytes, 0, prefixLen)
           }
-          fos.write(buffer, 0, read)
+          ParserLimits.copyStreamBoundedOrThrow(
+            inputStream = zis,
+            outputStream = fos,
+            maxBytes = ParserLimits.MAX_SINGLE_IMAGE_BYTES,
+            limitErrorMessage = "EPUB 单张图片体积超出安全限制（最大 ${ParserLimits.MAX_SINGLE_IMAGE_BYTES / (1024L * 1024L)} MB）",
+            buffer = buffer,
+            initialBytes = prefixLen.coerceAtLeast(0).toLong(),
+            onBytesRead = ::accountExtractedBytes
+          )
         }
+      } catch (t: Throwable) {
+        outFile.delete()
+        throw t
       }
       if (written > 0L) {
         diskImages[zipPath] = outFile
         allPaths.add(zipPath)
       } else {
         outFile.delete()
+        createdDiskFiles.remove(outFile)
       }
     }
 
-    ZipInputStream(BufferedInputStream(inputStream, 64 * 1024)).use { zis ->
-      var entry = zis.nextEntry
-      while (entry != null) {
-        if (!entry.isDirectory) {
-          val rawName = entry.name.replace("\\", "/").trim()
-          val segments = rawName.split('/').filter { it.isNotEmpty() && it != "." }
-          val isTraversal = rawName.startsWith("/") || rawName.contains('\u0000') || segments.any { it == ".." }
-          if (isTraversal) {
-            throw SecurityException("检测到非法 EPUB 压缩包路径：${entry.name}")
+    try {
+      ZipInputStream(BufferedInputStream(inputStream, 64 * 1024)).use { zis ->
+        var entry = zis.nextEntry
+        while (entry != null) {
+          totalEntries++
+          if (totalEntries > ParserLimits.MAX_TOTAL_ZIP_ENTRIES) {
+            throw IllegalArgumentException("EPUB 压缩包条目数量超出安全限制（最多 ${ParserLimits.MAX_TOTAL_ZIP_ENTRIES} 个条目）")
           }
-          val isHiddenMacMeta = segments.any { it.startsWith("__MACOSX") || it.startsWith("._") }
-          val cleanPath = segments.joinToString("/")
-          if (!isHiddenMacMeta && cleanPath.isNotEmpty()) {
-            val fileName = segments.lastOrNull().orEmpty()
-            val ext = fileName.substringAfterLast('.', "").lowercase()
-            val isTextDoc = ext in TEXT_DOCUMENT_EXTENSIONS || cleanPath.equals("META-INF/container.xml", ignoreCase = true)
 
-            when {
-              imageOutputDir != null && ext in IMAGE_EXTENSIONS -> {
-                writeStreamToDiskImage(cleanPath, ext, null, 0, zis)
-              }
-              isTextDoc -> {
-                val data = readStreamBounded(zis, buffer, MAX_SINGLE_TEXT_ENTRY_BYTES)
-                totalExtractedBytes += data.size
-                if (totalExtractedBytes > MAX_TOTAL_EXTRACTED_BYTES) {
-                  throw IllegalArgumentException("EPUB 解压体积超出安全限制")
+          var consumedEntry = false
+          if (!entry.isDirectory) {
+            val rawName = entry.name.replace("\\", "/").trim()
+            val segments = rawName.split('/').filter { it.isNotEmpty() && it != "." }
+            val isTraversal = rawName.startsWith("/") || rawName.contains('\u0000') || segments.any { it == ".." }
+            if (isTraversal) {
+              throw SecurityException("检测到非法 EPUB 压缩包路径：${entry.name}")
+            }
+            val isHiddenMacMeta = segments.any { it.startsWith("__MACOSX") || it.startsWith("._") }
+            val cleanPath = segments.joinToString("/")
+            if (!isHiddenMacMeta && cleanPath.isNotEmpty()) {
+              val fileName = segments.lastOrNull().orEmpty()
+              val ext = fileName.substringAfterLast('.', "").lowercase()
+              val isTextDoc = ext in TEXT_DOCUMENT_EXTENSIONS || cleanPath.equals("META-INF/container.xml", ignoreCase = true)
+
+              when {
+                imageOutputDir != null && ext in IMAGE_EXTENSIONS -> {
+                  writeStreamToDiskImage(cleanPath, ext, null, 0, zis)
+                  consumedEntry = true
                 }
-                textEntries[cleanPath] = data
-                allPaths.add(cleanPath)
-              }
-              imageOutputDir == null && ext in IMAGE_EXTENSIONS -> {
-                val data = readStreamBounded(zis, buffer, MAX_IN_MEMORY_IMAGE_BYTES)
-                textEntries[cleanPath] = data
-                allPaths.add(cleanPath)
-              }
-              imageOutputDir != null && ext.isEmpty() -> {
-                // Rare EPUBs store image entries without a file extension; sniff magic header
-                val header = ByteArray(16)
-                val headRead = readHeaderBytes(zis, header)
-                val detected = detectImageExtFromMagic(header, headRead)
-                if (detected != null) {
-                  writeStreamToDiskImage(cleanPath, detected, header, headRead, zis)
+                isTextDoc -> {
+                  val data = ParserLimits.readStreamBoundedOrThrow(
+                    inputStream = zis,
+                    maxBytes = ParserLimits.MAX_SINGLE_TEXT_ENTRY_BYTES,
+                    limitErrorMessage = "EPUB 单个文本条目体积超出安全限制（最大 ${ParserLimits.MAX_SINGLE_TEXT_ENTRY_BYTES / (1024 * 1024)} MB）",
+                    buffer = buffer,
+                    onBytesRead = ::accountInMemoryBytes
+                  )
+                  consumedEntry = true
+                  textEntries[cleanPath] = data
+                  allPaths.add(cleanPath)
                 }
-              }
-              else -> {
-                // Skip non-essential bulky assets (CSS/fonts/audio/video) without loading into RAM
+                imageOutputDir == null && ext in IMAGE_EXTENSIONS -> {
+                  val data = ParserLimits.readStreamBoundedOrThrow(
+                    inputStream = zis,
+                    maxBytes = ParserLimits.MAX_IN_MEMORY_IMAGE_BYTES,
+                    limitErrorMessage = "EPUB 单张内存图片体积超出安全限制（最大 ${ParserLimits.MAX_IN_MEMORY_IMAGE_BYTES / (1024 * 1024)} MB）",
+                    buffer = buffer,
+                    onBytesRead = ::accountInMemoryBytes
+                  )
+                  consumedEntry = true
+                  textEntries[cleanPath] = data
+                  allPaths.add(cleanPath)
+                }
+                imageOutputDir != null && ext.isEmpty() -> {
+                  // Rare EPUBs store image entries without a file extension; sniff magic header
+                  val header = ByteArray(16)
+                  val headRead = readHeaderBytes(zis, header)
+                  val detected = detectImageExtFromMagic(header, headRead)
+                  if (detected != null) {
+                    writeStreamToDiskImage(cleanPath, detected, header, headRead, zis)
+                    consumedEntry = true
+                  } else if (headRead > 0) {
+                    accountExtractedBytes(headRead)
+                  }
+                }
+                else -> {
+                  // Skip non-essential bulky assets (CSS/fonts/audio/video) without loading into RAM
+                }
               }
             }
           }
+          if (!consumedEntry) {
+            ParserLimits.drainStreamBoundedOrThrow(
+              inputStream = zis,
+              maxBytes = ParserLimits.MAX_TOTAL_EXTRACTED_BYTES,
+              limitErrorMessage = "EPUB 解压体积超出安全限制",
+              buffer = buffer,
+              onBytesRead = ::accountExtractedBytes
+            )
+          }
+          zis.closeEntry()
+          entry = zis.nextEntry
         }
-        zis.closeEntry()
-        entry = zis.nextEntry
       }
+    } catch (t: Throwable) {
+      createdDiskFiles.forEach { it.delete() }
+      if (imageOutputDir != null && !dirExistedBefore) {
+        imageOutputDir.deleteRecursively()
+      }
+      throw t
     }
 
     val entryIndex = EntryIndex(allPaths)
@@ -883,8 +949,9 @@ object EpubParser {
   }
 
   /**
-   * Parses EPUB 2 `toc.ncx` `<navPoint>` hierarchy in reading order, supporting nested
-   * `<navPoint>` elements, XML namespace prefixes (e.g. `ncx:navLabel`), and `<![CDATA[...]]>`.
+   * Parses EPUB 2 `toc.ncx` `<navPoint>` hierarchy in reading order using a linear-time streaming
+   * [XmlPullParser], supporting nested `<navPoint>` elements, XML namespace prefixes (e.g.
+   * `ncx:navLabel`), and `<![CDATA[...]]>`, while disabling DTD/DOCDECL processing.
    */
   private fun parseNcxToc(
     ncxXml: String,
@@ -892,19 +959,121 @@ object EpubParser {
     entryIndex: EntryIndex
   ): List<TocEntry> {
     val result = mutableListOf<TocEntry>()
-    val navMapBody = Regex("(?is)<(?:[a-zA-Z0-9_-]+:)?navMap\\b[^>]*>(.*?)</(?:[a-zA-Z0-9_-]+:)?navMap>")
-      .find(ncxXml)?.groupValues?.get(1) ?: ncxXml
+    if (ncxXml.isBlank()) return result
 
-    val entryRegex = Regex(
-      "(?is)<(?:[a-zA-Z0-9_-]+:)?navLabel\\b[^>]*>.*?<(?:[a-zA-Z0-9_-]+:)?text\\b[^>]*>(.*?)</(?:[a-zA-Z0-9_-]+:)?text>.*?</(?:[a-zA-Z0-9_-]+:)?navLabel>(?:\\s|<!--.*?-->)*<(?:[a-zA-Z0-9_-]+:)?content\\b([^>]*)/?>"
-    )
-    for (match in entryRegex.findAll(navMapBody)) {
-      val label = normalizeWhitespace(htmlUnescape(stripTags(unwrapCdata(match.groupValues[1]))))
-      val contentAttrs = match.groupValues[2]
-      val rawSrc = extractAttr(contentAttrs, "src") ?: continue
-      if (label.isBlank()) continue
-      val resolved = resolveTocHref(rawSrc, ncxDir, entryIndex) ?: continue
-      result.add(TocEntry(title = label, zipPath = resolved.first, fragment = resolved.second))
+    val factory = XmlPullParserFactory.newInstance().apply {
+      isNamespaceAware = true
+      setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+    }
+    val parser = factory.newPullParser()
+    val cleanXml = if (ncxXml.startsWith('\uFEFF')) ncxXml.substring(1) else ncxXml
+    parser.setInput(StringReader(cleanXml))
+
+    var inNavMap = false
+    val navPointLabels = ArrayDeque<String?>()
+    var loosePendingLabel: String? = null
+    var inNavLabelDepth = 0
+    var inTextDepth = 0
+    val textBuilder = StringBuilder()
+
+    try {
+      var eventType = parser.eventType
+      while (eventType != XmlPullParser.END_DOCUMENT) {
+        when (eventType) {
+          XmlPullParser.START_TAG -> {
+            val localName = parser.name?.substringAfter(':')?.lowercase().orEmpty()
+            if (!inNavMap) {
+              if (localName == "navmap") {
+                inNavMap = true
+              }
+            } else {
+              when (localName) {
+                "navpoint" -> navPointLabels.addLast(null)
+                "navlabel" -> inNavLabelDepth++
+                "text" -> {
+                  if (inNavLabelDepth > 0) {
+                    inTextDepth++
+                    if (inTextDepth == 1) {
+                      textBuilder.setLength(0)
+                    }
+                  }
+                }
+                "content" -> {
+                  var rawSrc: String? = null
+                  for (i in 0 until parser.attributeCount) {
+                    val attrName = parser.getAttributeName(i)?.substringAfter(':')
+                    if (attrName.equals("src", ignoreCase = true)) {
+                      rawSrc = parser.getAttributeValue(i)
+                      break
+                    }
+                  }
+                  val label = if (navPointLabels.isNotEmpty()) {
+                    val current = navPointLabels.removeLast()
+                    navPointLabels.addLast(null)
+                    current
+                  } else {
+                    val current = loosePendingLabel
+                    loosePendingLabel = null
+                    current
+                  }
+                  if (!rawSrc.isNullOrBlank() && !label.isNullOrBlank()) {
+                    val resolved = resolveTocHref(rawSrc, ncxDir, entryIndex)
+                    if (resolved != null) {
+                      result.add(TocEntry(title = label, zipPath = resolved.first, fragment = resolved.second))
+                    }
+                  }
+                }
+              }
+            }
+          }
+          XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
+            if (inNavMap && inNavLabelDepth > 0 && inTextDepth > 0) {
+              parser.text?.let { textBuilder.append(it) }
+            }
+          }
+          XmlPullParser.END_TAG -> {
+            val localName = parser.name?.substringAfter(':')?.lowercase().orEmpty()
+            if (inNavMap) {
+              when (localName) {
+                "text" -> {
+                  if (inTextDepth > 0) {
+                    inTextDepth--
+                    if (inTextDepth == 0 && inNavLabelDepth > 0) {
+                      val label = normalizeWhitespace(htmlUnescape(textBuilder.toString()))
+                      if (label.isNotBlank()) {
+                        if (navPointLabels.isNotEmpty()) {
+                          navPointLabels.removeLast()
+                          navPointLabels.addLast(label)
+                        } else {
+                          loosePendingLabel = label
+                        }
+                      }
+                    }
+                  }
+                }
+                "navlabel" -> {
+                  if (inNavLabelDepth > 0) inNavLabelDepth--
+                }
+                "navpoint" -> {
+                  if (navPointLabels.isNotEmpty()) navPointLabels.removeLast()
+                }
+                "navmap" -> {
+                  inNavMap = false
+                  navPointLabels.clear()
+                  loosePendingLabel = null
+                  inNavLabelDepth = 0
+                  inTextDepth = 0
+                }
+              }
+            }
+          }
+        }
+        eventType = parser.next()
+      }
+    } catch (_: XmlPullParserException) {
+      // Malformed XML: return all valid entries collected before the syntax error without regex fallback
+    } catch (_: Exception) {
+      // Defensive catch for unexpected I/O issues during pull parsing
     }
     return result
   }
@@ -1312,21 +1481,6 @@ object EpubParser {
 
   private fun normalizeWhitespace(input: String): String {
     return input.replace(Regex("\\s+"), " ").trim()
-  }
-
-  private fun readStreamBounded(zis: ZipInputStream, buffer: ByteArray, maxBytes: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    var total = 0
-    while (true) {
-      val read = zis.read(buffer)
-      if (read <= 0) break
-      val remaining = maxBytes - total
-      if (remaining <= 0) break
-      val toWrite = minOf(read, remaining)
-      out.write(buffer, 0, toWrite)
-      total += toWrite
-    }
-    return out.toByteArray()
   }
 
   private fun readHeaderBytes(zis: ZipInputStream, dest: ByteArray): Int {

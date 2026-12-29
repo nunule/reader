@@ -197,7 +197,11 @@ object TxtParser {
   )
 
   fun parse(inputStream: InputStream, filename: String): ParsedBook {
-    val bytes = inputStream.readBytes()
+    val bytes = ParserLimits.readStreamBoundedOrThrow(
+      inputStream = inputStream,
+      maxBytes = ParserLimits.MAX_TXT_BYTES,
+      limitErrorMessage = "TXT 文件体积超出安全限制（最大 ${ParserLimits.MAX_TXT_BYTES / (1024 * 1024)} MB）"
+    )
     val decoded = decodeBytesSmart(bytes)
     val text = normalizeNewlines(decoded)
 

@@ -29,38 +29,54 @@ object PdfComicParser {
     pdfOutputFile: File
   ): ParsedBook {
     pdfOutputFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
-    FileOutputStream(pdfOutputFile).use { out ->
-      inputStream.copyTo(out, bufferSize = 32 * 1024)
-    }
+    return try {
+      FileOutputStream(pdfOutputFile).use { out ->
+        ParserLimits.copyStreamBoundedOrThrow(
+          inputStream = inputStream,
+          outputStream = out,
+          maxBytes = ParserLimits.MAX_PDF_BYTES,
+          limitErrorMessage = "PDF 文件体积超出安全限制（最大 ${ParserLimits.MAX_PDF_BYTES / (1024L * 1024L)} MB）"
+        )
+      }
 
-    if (!pdfOutputFile.exists() || pdfOutputFile.length() == 0L) {
+      if (!pdfOutputFile.exists() || pdfOutputFile.length() == 0L) {
+        pdfOutputFile.delete()
+        throw IllegalArgumentException("所选 PDF 文件为空或无法读取")
+      }
+
+      val (pageCount, coverBytes) = inspectAndRenderCover(pdfOutputFile)
+      validatePageCount(pageCount)
+
+      val (title, author) = parseFilenameMetadata(filename)
+      val absPath = pdfOutputFile.absolutePath
+      val chapters = List(pageCount) { pageIdx ->
+        ParsedChapter(
+          title = "第 ${pageIdx + 1} 页",
+          content = ChapterContentEngine.buildPdfPageMarker(absPath, pageIdx)
+        )
+      }
+
+      ParsedBook(
+        title = title,
+        author = author,
+        format = "PDF_COMIC",
+        coverImageData = coverBytes,
+        chapters = chapters,
+        category = "漫画"
+      )
+    } catch (t: Throwable) {
       pdfOutputFile.delete()
-      throw IllegalArgumentException("所选 PDF 文件为空或无法读取")
+      throw t
     }
+  }
 
-    val (pageCount, coverBytes) = inspectAndRenderCover(pdfOutputFile)
+  internal fun validatePageCount(pageCount: Int) {
     if (pageCount <= 0) {
-      pdfOutputFile.delete()
       throw IllegalArgumentException("未能从该 PDF 中解析出有效页面")
     }
-
-    val (title, author) = parseFilenameMetadata(filename)
-    val absPath = pdfOutputFile.absolutePath
-    val chapters = List(pageCount) { pageIdx ->
-      ParsedChapter(
-        title = "第 ${pageIdx + 1} 页",
-        content = ChapterContentEngine.buildPdfPageMarker(absPath, pageIdx)
-      )
+    if (pageCount > ParserLimits.MAX_PDF_PAGES) {
+      throw IllegalArgumentException("PDF 页数超出安全限制（最多 ${ParserLimits.MAX_PDF_PAGES} 页）")
     }
-
-    return ParsedBook(
-      title = title,
-      author = author,
-      format = "PDF_COMIC",
-      coverImageData = coverBytes,
-      chapters = chapters,
-      category = "漫画"
-    )
   }
 
   private fun inspectAndRenderCover(pdfFile: File): Pair<Int, ByteArray?> {
@@ -70,17 +86,16 @@ object PdfComicParser {
       pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
       renderer = PdfRenderer(pfd)
       val count = renderer.pageCount
-      val cover = if (count > 0) {
-        renderPageBitmap(renderer, pageIndex = 0, targetWidthPx = 480)?.let { bmp ->
-          try {
-            val out = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
-            out.toByteArray()
-          } finally {
-            bmp.recycle()
-          }
+      validatePageCount(count)
+      val cover = renderPageBitmap(renderer, pageIndex = 0, targetWidthPx = 480)?.let { bmp ->
+        try {
+          val out = ByteArrayOutputStream()
+          bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+          out.toByteArray()
+        } finally {
+          bmp.recycle()
         }
-      } else null
+      }
       count to cover
     } finally {
       try { renderer?.close() } catch (_: Exception) {}
