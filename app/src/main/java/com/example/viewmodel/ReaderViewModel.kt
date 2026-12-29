@@ -11,6 +11,7 @@ import com.example.backup.BackupPreview
 import com.example.backup.RestoreMode
 import com.example.data.AppDatabase
 import com.example.data.BookEntity
+import com.example.data.BookSummary
 import com.example.data.BookmarkEntity
 import com.example.data.ChapterEntity
 import com.example.data.HighlightEntity
@@ -34,6 +35,7 @@ import com.example.preferences.SYSTEM_FONT_ID
 import com.example.preferences.UserProfile
 import com.example.reader.engine.ChapterContentEngine
 import com.example.reader.engine.ChineseScriptConverter
+import com.example.ui.components.BookCoverCache
 import com.example.ui.components.EpubImageCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -226,8 +228,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
   private val _selectedBookIds = MutableStateFlow<Set<Long>>(emptySet())
   val selectedBookIds: StateFlow<Set<Long>> = _selectedBookIds.asStateFlow()
 
-  private val _editingMetadataBook = MutableStateFlow<BookEntity?>(null)
-  val editingMetadataBook: StateFlow<BookEntity?> = _editingMetadataBook.asStateFlow()
+  private val _editingMetadataBook = MutableStateFlow<BookSummary?>(null)
+  val editingMetadataBook: StateFlow<BookSummary?> = _editingMetadataBook.asStateFlow()
 
   // Cover Editing Dialog
   private val _editingCoverBook = MutableStateFlow<BookEntity?>(null)
@@ -240,8 +242,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
   private val _userProfile = MutableStateFlow(prefsManager.loadProfile())
   val userProfile: StateFlow<UserProfile> = _userProfile.asStateFlow()
 
-  // Raw books from DB
-  val allBooks: StateFlow<List<BookEntity>> = bookDao.getAllBooks()
+  // Lightweight book summaries from DB (excludes coverImageData BLOBs)
+  val allBooks: StateFlow<List<BookSummary>> = bookDao.getAllBookSummaries()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   // Chapter counts per book for bookshelf progress bars & completed book count
@@ -259,7 +261,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), listOf(ShelfGroupKeys.ALL, ShelfGroupKeys.FAVORITES, ShelfGroupKeys.COMICS))
 
   // Filtered & Sorted Books (Pinned books always appear first)
-  val displayedBooks: StateFlow<List<BookEntity>> = combine(
+  val displayedBooks: StateFlow<List<BookSummary>> = combine(
     allBooks,
     _filterType,
     _selectedShelfGroup,
@@ -268,7 +270,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     searchQuery
   ) { args ->
     @Suppress("UNCHECKED_CAST")
-    val books = args[0] as List<BookEntity>
+    val books = args[0] as List<BookSummary>
     val filterMode = args[1] as BookshelfFilterType
     val group = args[2] as String
     val author = args[3] as String?
@@ -299,13 +301,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
           it.category.contains(query, ignoreCase = true)
       }
     }
-    val secondaryComparator: Comparator<BookEntity> = when (sort) {
+    val secondaryComparator: Comparator<BookSummary> = when (sort) {
       SortMode.DATE_ADDED -> compareByDescending { it.createdAt }
       SortMode.LAST_READ -> compareByDescending { it.lastReadAt }
       SortMode.TITLE -> compareBy { it.title }
     }
     filtered.sortedWith(
-      compareByDescending<BookEntity> { it.isPinned }.then(secondaryComparator)
+      compareByDescending<BookSummary> { it.isPinned }.then(secondaryComparator)
     )
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -450,12 +452,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun togglePinBook(book: BookEntity) {
+  fun togglePinBook(book: BookSummary) {
     val nextPinned = !book.isPinned
-    val updated = book.copy(isPinned = nextPinned)
-    if (_activeBook.value?.id == updated.id) _activeBook.value = updated
+    _activeBook.value?.let { active ->
+      if (active.id == book.id) _activeBook.value = active.copy(isPinned = nextPinned)
+    }
     viewModelScope.launch(Dispatchers.IO) {
-      bookDao.updateBook(updated)
+      bookDao.updateBooksPinned(listOf(book.id), nextPinned)
     }
     _uiMessages.tryEmit(UiMessage(if (nextPinned) "已置顶《${book.title}》" else "已取消置顶"))
   }
@@ -489,11 +492,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch(Dispatchers.IO) {
       targets.forEach { cleanupBookFiles(it.id) }
       bookDao.deleteBooksByIds(ids.toList())
+      ids.forEach { BookCoverCache.evict(it) }
     }
     _uiMessages.tryEmit(UiMessage("已移出 ${ids.size} 本书籍"))
   }
 
-  fun openMetadataEditor(book: BookEntity) {
+  fun openMetadataEditor(book: BookSummary) {
     _editingMetadataBook.value = book
   }
 
@@ -501,15 +505,18 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     _editingMetadataBook.value = null
   }
 
-  fun saveBookMetadata(book: BookEntity, newTitle: String, newAuthor: String, newCategory: String) {
+  fun saveBookMetadata(book: BookSummary, newTitle: String, newAuthor: String, newCategory: String) {
     val cleanTitle = newTitle.trim().ifBlank { book.title }
     val cleanAuthor = newAuthor.trim().ifBlank { "佚名" }
     val cleanCategory = newCategory.trim().ifBlank { "已导入" }
-    val updated = book.copy(title = cleanTitle, author = cleanAuthor, category = cleanCategory)
-    if (_activeBook.value?.id == updated.id) _activeBook.value = updated
+    _activeBook.value?.let { active ->
+      if (active.id == book.id) {
+        _activeBook.value = active.copy(title = cleanTitle, author = cleanAuthor, category = cleanCategory)
+      }
+    }
     _editingMetadataBook.value = null
     viewModelScope.launch(Dispatchers.IO) {
-      bookDao.updateBook(updated)
+      bookDao.updateBookMetadata(book.id, cleanTitle, cleanAuthor, cleanCategory)
     }
     _uiMessages.tryEmit(UiMessage("已更新书籍信息"))
   }
@@ -581,6 +588,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   // --- Book Opening & Reading Engine ---
+
+  fun openBook(book: BookSummary) {
+    viewModelScope.launch {
+      val fullBook = withContext(Dispatchers.IO) { bookDao.getBookById(book.id) } ?: return@launch
+      openBook(fullBook)
+    }
+  }
 
   fun openBook(book: BookEntity) {
     chaptersJob?.cancel()
@@ -1073,10 +1087,23 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     hits
   }
 
-  // --- Cover Customization ---
+  // --- Cover Customization & Lazy Loading ---
 
-  fun openCoverEditor(book: BookEntity) {
-    _editingCoverBook.value = book
+  suspend fun loadBookCoverData(bookId: Long): ByteArray? = withContext(Dispatchers.IO) {
+    bookDao.getBookCoverData(bookId)
+  }
+
+  fun openCoverEditor(book: BookSummary) {
+    openCoverEditor(book.id)
+  }
+
+  fun openCoverEditor(bookId: Long) {
+    viewModelScope.launch {
+      val fullBook = withContext(Dispatchers.IO) { bookDao.getBookById(bookId) }
+      if (fullBook != null) {
+        _editingCoverBook.value = fullBook
+      }
+    }
   }
 
   fun closeCoverEditor() {
@@ -1102,6 +1129,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     )
     viewModelScope.launch(Dispatchers.IO) {
       bookDao.updateBook(updated)
+      BookCoverCache.evict(updated.id)
       if (_activeBook.value?.id == updated.id) {
         _activeBook.value = updated
       }
@@ -1361,23 +1389,43 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun deleteBook(book: BookEntity) {
+  fun deleteBook(book: BookSummary) {
     viewModelScope.launch(Dispatchers.IO) {
       cleanupBookFiles(book.id)
-      bookDao.deleteBook(book)
+      bookDao.deleteBooksByIds(listOf(book.id))
+      BookCoverCache.evict(book.id)
     }
     _uiMessages.tryEmit(UiMessage("已移出《${book.title}》"))
   }
 
+  fun deleteBook(book: BookEntity) {
+    viewModelScope.launch(Dispatchers.IO) {
+      cleanupBookFiles(book.id)
+      bookDao.deleteBook(book)
+      BookCoverCache.evict(book.id)
+    }
+    _uiMessages.tryEmit(UiMessage("已移出《${book.title}》"))
+  }
+
+  fun toggleFavorite(book: BookSummary) {
+    toggleFavoriteById(book.id, book.title, book.isFavorite)
+  }
+
   fun toggleFavorite(book: BookEntity) {
-    val updated = book.copy(isFavorite = !book.isFavorite)
-    if (_activeBook.value?.id == updated.id) {
-      _activeBook.value = updated
+    toggleFavoriteById(book.id, book.title, book.isFavorite)
+  }
+
+  private fun toggleFavoriteById(bookId: Long, title: String, currentlyFavorite: Boolean) {
+    val nextFavorite = !currentlyFavorite
+    _activeBook.value?.let { active ->
+      if (active.id == bookId) {
+        _activeBook.value = active.copy(isFavorite = nextFavorite)
+      }
     }
     viewModelScope.launch(Dispatchers.IO) {
-      bookDao.updateBook(updated)
+      bookDao.updateBookFavorite(bookId, nextFavorite)
     }
-    _uiMessages.tryEmit(UiMessage(if (updated.isFavorite) "已收藏《${updated.title}》" else "已取消收藏"))
+    _uiMessages.tryEmit(UiMessage(if (nextFavorite) "已收藏《$title》" else "已取消收藏"))
   }
 
   // --- Full-Package Offline Backup & Restore (ZIP via SAF) ---
@@ -1464,6 +1512,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
               mode = mode
             )
           }
+          BookCoverCache.evictAll()
 
           _readerSettings.value = result.updatedSettings
           _userProfile.value = result.updatedProfile
