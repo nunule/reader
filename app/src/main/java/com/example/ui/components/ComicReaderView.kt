@@ -8,6 +8,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -38,13 +40,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -55,6 +63,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -70,18 +79,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.BookEntity
 import com.example.data.ChapterEntity
 import com.example.parser.PdfPageBitmapCache
@@ -174,7 +192,8 @@ fun ComicReaderView(
   onToggleComicDarkBg: (Boolean) -> Unit,
   onRestoreConsumed: () -> Unit,
   onPageChanged: (chapterIndex: Int, pageInChapter: Int, flatRatio: Float) -> Unit,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  keyboardShortcutsEnabled: Boolean = true
 ) {
   val comicPages = remember(chapters) { extractComicPages(chapters) }
   val chapterToFirstFlat = remember(comicPages) {
@@ -213,6 +232,132 @@ fun ComicReaderView(
   ) {
     val viewportWidthPx = with(density) { maxWidth.roundToPx().coerceIn(720, 1800) }
     val viewportHeightPx = with(density) { maxHeight.roundToPx().coerceAtLeast(600) }
+    val maxZoom = if (mode == ComicReadingMode.WEBTOON) 3.2f else 3.5f
+    val maxPanYFactor = if (mode == ComicReadingMode.WEBTOON) 0.35f else 0.5f
+
+    fun clampPan(offset: Offset, scale: Float): Offset {
+      if (scale <= 1.02f) return Offset.Zero
+      val maxX = ((scale - 1f) * viewportWidthPx) * 0.5f
+      val maxY = ((scale - 1f) * viewportHeightPx) * maxPanYFactor
+      return Offset(
+        x = offset.x.coerceIn(-maxX, maxX),
+        y = offset.y.coerceIn(-maxY, maxY)
+      )
+    }
+
+    fun zoomIn() {
+      val nextScale = (zoomScale + 0.5f).coerceIn(1f, maxZoom)
+      zoomScale = nextScale
+      panOffset = clampPan(panOffset, nextScale)
+    }
+
+    fun zoomOut() {
+      val nextScale = (zoomScale - 0.5f).coerceIn(1f, maxZoom)
+      if (nextScale <= 1.05f) {
+        zoomScale = 1f
+        panOffset = Offset.Zero
+      } else {
+        zoomScale = nextScale
+        panOffset = clampPan(panOffset, nextScale)
+      }
+    }
+
+    fun resetZoom() {
+      zoomScale = 1f
+      panOffset = Offset.Zero
+    }
+
+    fun panBy(dxFraction: Float, dyFraction: Float) {
+      if (zoomScale <= 1.05f) return
+      val next = Offset(
+        x = panOffset.x + dxFraction * viewportWidthPx,
+        y = panOffset.y + dyFraction * viewportHeightPx
+      )
+      panOffset = clampPan(next, zoomScale)
+    }
+
+    val zoomInLabel = stringResource(R.string.a11y_comic_zoom_in)
+    val zoomOutLabel = stringResource(R.string.a11y_comic_zoom_out)
+    val resetZoomLabel = stringResource(R.string.a11y_comic_reset_zoom)
+    val comicZoomCustomActions = buildList {
+      if (zoomScale < maxZoom - 0.05f) {
+        add(CustomAccessibilityAction(zoomInLabel) {
+          zoomIn()
+          true
+        })
+      }
+      if (zoomScale > 1.05f) {
+        add(CustomAccessibilityAction(zoomOutLabel) {
+          zoomOut()
+          true
+        })
+        add(CustomAccessibilityAction(resetZoomLabel) {
+          resetZoom()
+          true
+        })
+      }
+    }
+
+    val zoomStateDescription = remember(zoomScale, panOffset) {
+      val scaleText = String.format(java.util.Locale.US, "%.1fx", zoomScale)
+      if (zoomScale > 1.05f) {
+        "缩放 $scaleText，平移 (${panOffset.x.roundToInt()}, ${panOffset.y.roundToInt()})"
+      } else {
+        "缩放 $scaleText"
+      }
+    }
+
+    fun handleComicZoomPanKey(
+      event: KeyEvent,
+      onUnzoomedUp: (() -> Unit)? = null,
+      onUnzoomedDown: (() -> Unit)? = null
+    ): Boolean {
+      return when (event.key) {
+        Key.Plus, Key.Equals, Key.NumPadAdd -> {
+          zoomIn()
+          true
+        }
+        Key.Minus, Key.NumPadSubtract -> {
+          zoomOut()
+          true
+        }
+        Key.Zero, Key.NumPad0 -> {
+          resetZoom()
+          true
+        }
+        Key.DirectionLeft -> if (zoomScale > 1.05f) {
+          panBy(dxFraction = 0.2f, dyFraction = 0f)
+          true
+        } else {
+          false
+        }
+        Key.DirectionRight -> if (zoomScale > 1.05f) {
+          panBy(dxFraction = -0.2f, dyFraction = 0f)
+          true
+        } else {
+          false
+        }
+        Key.DirectionUp -> if (zoomScale > 1.05f) {
+          panBy(dxFraction = 0f, dyFraction = 0.2f)
+          true
+        } else {
+          onUnzoomedUp?.let {
+            it()
+            true
+          } ?: false
+        }
+        Key.DirectionDown -> if (zoomScale > 1.05f) {
+          panBy(dxFraction = 0f, dyFraction = -0.2f)
+          true
+        } else {
+          onUnzoomedDown?.let {
+            it()
+            true
+          } ?: false
+        }
+        else -> false
+      }
+    }
 
     LaunchedEffect(currentFlatIndex, comicPages) {
       if (comicPages.isEmpty()) return@LaunchedEffect
@@ -233,7 +378,7 @@ fun ComicReaderView(
           Icon(
             Icons.Default.BrokenImage,
             contentDescription = "未找到漫画画面",
-            tint = canvasOnBg.copy(alpha = 0.5f),
+            tint = canvasOnBg.copy(alpha = 0.55f),
             modifier = Modifier.size(40.dp)
           )
           Spacer(modifier = Modifier.height(10.dp))
@@ -247,6 +392,18 @@ fun ComicReaderView(
     } else if (mode == ComicReadingMode.WEBTOON) {
       // --- Vertical Continuous Webtoon Mode ---
       val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentFlatIndex.coerceIn(0, comicPages.lastIndex))
+      val webtoonFocusRequester = remember { FocusRequester() }
+      LaunchedEffect(keyboardShortcutsEnabled, mode) {
+        if (keyboardShortcutsEnabled) {
+          runCatching { webtoonFocusRequester.requestFocus() }
+        }
+      }
+      val scrollWebtoonByPage: (Int) -> Unit = { delta ->
+        val target = (listState.firstVisibleItemIndex + delta).coerceIn(0, comicPages.lastIndex)
+        if (target != listState.firstVisibleItemIndex) {
+          scope.launch { listState.animateScrollToItem(target) }
+        }
+      }
 
       // Handle TOC/bookmark jumps
       LaunchedEffect(restoreRequest?.requestId, comicPages.size) {
@@ -351,6 +508,24 @@ fun ComicReaderView(
           state = listState,
           modifier = Modifier
             .fillMaxSize()
+            .readerAccessibilityControls(
+              onPreviousPage = { scrollWebtoonByPage(-1) },
+              onNextPage = { scrollWebtoonByPage(1) },
+              onScrollUp = { scrollWebtoonByPage(-1) },
+              onScrollDown = { scrollWebtoonByPage(1) },
+              onToggleControls = { showControls = !showControls },
+              keyboardShortcutsEnabled = keyboardShortcutsEnabled,
+              extraKeyHandler = { event ->
+                handleComicZoomPanKey(
+                  event = event,
+                  onUnzoomedUp = { scrollWebtoonByPage(-1) },
+                  onUnzoomedDown = { scrollWebtoonByPage(1) }
+                )
+              },
+              extraCustomActions = comicZoomCustomActions,
+              accessibilityStateDescription = zoomStateDescription,
+              focusRequester = webtoonFocusRequester
+            )
             .graphicsLayer {
               scaleX = zoomScale
               scaleY = zoomScale
@@ -385,6 +560,18 @@ fun ComicReaderView(
         pageCount = { comicPages.size }
       )
       val currentIsRtl by rememberUpdatedState(isRtl)
+      val pagerFocusRequester = remember { FocusRequester() }
+      LaunchedEffect(keyboardShortcutsEnabled, mode) {
+        if (keyboardShortcutsEnabled) {
+          runCatching { pagerFocusRequester.requestFocus() }
+        }
+      }
+      val turnComicPage: (Int) -> Unit = { delta ->
+        val target = (pagerState.currentPage + delta).coerceIn(0, comicPages.lastIndex)
+        if (target != pagerState.currentPage) {
+          scope.launch { pagerState.animateScrollToPage(target) }
+        }
+      }
 
       // Handle TOC / bookmark jumps
       LaunchedEffect(restoreRequest?.requestId, comicPages.size) {
@@ -455,6 +642,20 @@ fun ComicReaderView(
         key = { idx -> "comic_pager_$idx" },
         modifier = Modifier
           .fillMaxSize()
+          .readerAccessibilityControls(
+            onPreviousPage = { turnComicPage(if (currentIsRtl) 1 else -1) },
+            onNextPage = { turnComicPage(if (currentIsRtl) -1 else 1) },
+            onScrollUp = { turnComicPage(-1) },
+            onScrollDown = { turnComicPage(1) },
+            onToggleControls = { showControls = !showControls },
+            keyboardShortcutsEnabled = keyboardShortcutsEnabled,
+            extraKeyHandler = { event ->
+              handleComicZoomPanKey(event = event)
+            },
+            extraCustomActions = comicZoomCustomActions,
+            accessibilityStateDescription = zoomStateDescription,
+            focusRequester = pagerFocusRequester
+          )
           .pointerInput(mode, comicPages.size, settings.tapToTurnPageEnabled, settings.tapZonePreset) {
             detectTapGestures(
               onDoubleTap = {
@@ -556,23 +757,39 @@ fun ComicReaderView(
       }
     }
 
-    // Minimalist corner status pill when HUD is hidden
+    // Focusable single-pointer corner HUD toggle button when HUD is hidden (48dp minimum touch target)
     val activeItem = comicPages.getOrNull(currentFlatIndex)
     if (!showControls && comicPages.isNotEmpty()) {
+      val openControlsDescription = stringResource(
+        R.string.a11y_comic_open_controls,
+        currentFlatIndex + 1,
+        comicPages.size,
+        mode.label
+      )
       Surface(
-        color = Color.Black.copy(alpha = 0.48f),
+        onClick = { showControls = true },
+        color = Color.Black.copy(alpha = 0.56f),
         shape = CircleShape,
         modifier = Modifier
           .align(Alignment.BottomEnd)
           .navigationBarsPadding()
           .padding(horizontal = 14.dp, vertical = 10.dp)
+          .minimumInteractiveComponentSize()
+          .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+          .focusable()
+          .semantics { contentDescription = openControlsDescription }
+          .testTag("comic_hud_toggle_button")
       ) {
-        Text(
-          text = "${currentFlatIndex + 1} / ${comicPages.size} · ${mode.label}",
-          fontSize = 11.sp,
-          color = Color.White.copy(alpha = 0.88f),
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-        )
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+          Text(
+            text = "${currentFlatIndex + 1} / ${comicPages.size} · ${mode.label}",
+            fontSize = 11.sp,
+            color = Color.White.copy(alpha = 0.92f)
+          )
+        }
       }
     }
 
@@ -590,7 +807,7 @@ fun ComicReaderView(
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
         shape = RoundedCornerShape(22.dp),
         shadowElevation = 6.dp,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
       ) {
         Row(
@@ -685,7 +902,7 @@ fun ComicReaderView(
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
         shape = RoundedCornerShape(24.dp),
         shadowElevation = 8.dp,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
       ) {
         Column(
@@ -708,9 +925,11 @@ fun ComicReaderView(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.width(62.dp)
               )
-              Slider(
+              AccessibleSlider(
                 value = sliderValue,
                 onValueChange = { sliderValue = it },
+                contentDescription = "漫画页码",
+                stateDescription = "第 ${sliderValue.roundToInt() + 1} 页，共 ${comicPages.size} 页",
                 onValueChangeFinished = {
                   val targetIdx = sliderValue.roundToInt().coerceIn(0, comicPages.lastIndex)
                   val item = comicPages[targetIdx]
@@ -747,7 +966,20 @@ fun ComicReaderView(
             testTagPrefix = "comic_mode_tab"
           )
 
-          // Action row: TOC/Pages + Reset Zoom
+          // Single-pointer Zoom & 4-way Pan control bar (WCAG 2.2 SC 2.5.1 & SC 2.5.7)
+          ComicZoomPanControlBar(
+            zoomScale = zoomScale,
+            maxZoom = maxZoom,
+            onZoomIn = { zoomIn() },
+            onZoomOut = { zoomOut() },
+            onResetZoom = { resetZoom() },
+            onPanLeft = { panBy(dxFraction = 0.2f, dyFraction = 0f) },
+            onPanRight = { panBy(dxFraction = -0.2f, dyFraction = 0f) },
+            onPanUp = { panBy(dxFraction = 0f, dyFraction = 0.2f) },
+            onPanDown = { panBy(dxFraction = 0f, dyFraction = -0.2f) }
+          )
+
+          // Action row: TOC/Pages + keyboard/gesture hint
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -758,7 +990,9 @@ fun ComicReaderView(
                 showControls = false
                 onOpenToc()
               },
-              modifier = Modifier.testTag("comic_toc_button")
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("comic_toc_button")
             ) {
               Icon(
                 Icons.AutoMirrored.Filled.FormatListBulleted,
@@ -769,29 +1003,15 @@ fun ComicReaderView(
               Text("目录与页码 (${chapters.size})")
             }
 
-            if (zoomScale > 1.05f) {
-              TextButton(
-                onClick = {
-                  zoomScale = 1f
-                  panOffset = Offset.Zero
-                },
-                modifier = Modifier.testTag("comic_reset_zoom_button")
-              ) {
-                Icon(
-                  Icons.Default.ZoomOutMap,
-                  contentDescription = null,
-                  modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("还原缩放 (${String.format("%.1fx", zoomScale)})")
-              }
-            } else {
-              Text(
-                text = "双指或双击可缩放",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
+            Text(
+              text = if (zoomScale > 1.05f) {
+                "已缩放 ${String.format(java.util.Locale.US, "%.1fx", zoomScale)}"
+              } else {
+                "按键 +/-/0 或按钮可缩放平移"
+              },
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
           }
         }
       }
@@ -878,14 +1098,14 @@ private fun ComicPageImageView(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
           CircularProgressIndicator(
             strokeWidth = 2.dp,
-            color = canvasOnBg.copy(alpha = 0.65f),
+            color = canvasOnBg.copy(alpha = 0.85f),
             modifier = Modifier.size(28.dp)
           )
           Spacer(modifier = Modifier.height(8.dp))
           Text(
             text = "第 $pageNumber 页",
             fontSize = 12.sp,
-            color = canvasOnBg.copy(alpha = 0.55f)
+            color = canvasOnBg.copy(alpha = 0.70f)
           )
         }
       }
@@ -900,17 +1120,173 @@ private fun ComicPageImageView(
           Icon(
             Icons.Default.BrokenImage,
             contentDescription = "第 $pageNumber 页加载失败",
-            tint = canvasOnBg.copy(alpha = 0.45f),
+            tint = canvasOnBg.copy(alpha = 0.55f),
             modifier = Modifier.size(30.dp)
           )
           Spacer(modifier = Modifier.height(6.dp))
           Text(
             text = "第 $pageNumber 页加载失败",
             fontSize = 12.sp,
-            color = canvasOnBg.copy(alpha = 0.55f)
+            color = canvasOnBg.copy(alpha = 0.70f)
           )
         }
       }
     }
   }
 }
+
+/**
+ * Reusable single-pointer Zoom and 4-way Pan control bar for ComicReaderView's bottom HUD.
+ * All interactive buttons satisfy the 48dp minimum touch target (WCAG 2.2 SC 2.5.1 & SC 2.5.7).
+ */
+@Composable
+fun ComicZoomPanControlBar(
+  zoomScale: Float,
+  maxZoom: Float,
+  onZoomIn: () -> Unit,
+  onZoomOut: () -> Unit,
+  onResetZoom: () -> Unit,
+  onPanLeft: () -> Unit,
+  onPanRight: () -> Unit,
+  onPanUp: () -> Unit,
+  onPanDown: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val isZoomed = zoomScale > 1.05f
+  val canZoomIn = zoomScale < maxZoom - 0.05f
+  val zoomInLabel = stringResource(R.string.a11y_comic_zoom_in)
+  val zoomOutLabel = stringResource(R.string.a11y_comic_zoom_out)
+  val resetZoomLabel = stringResource(R.string.a11y_comic_reset_zoom)
+  val panLeftLabel = stringResource(R.string.a11y_comic_pan_left)
+  val panRightLabel = stringResource(R.string.a11y_comic_pan_right)
+  val panUpLabel = stringResource(R.string.a11y_comic_pan_up)
+  val panDownLabel = stringResource(R.string.a11y_comic_pan_down)
+
+  Surface(
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+    shape = RoundedCornerShape(16.dp),
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("comic_zoom_pan_bar")
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 8.dp, vertical = 4.dp),
+      verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+      // Zoom row: Zoom Out, Reset Zoom (with live scale), Zoom In
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        IconButton(
+          onClick = onZoomOut,
+          enabled = isZoomed,
+          modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("comic_zoom_out_button")
+        ) {
+          Icon(
+            imageVector = Icons.Default.ZoomOut,
+            contentDescription = zoomOutLabel
+          )
+        }
+
+        TextButton(
+          onClick = onResetZoom,
+          enabled = isZoomed,
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("comic_reset_zoom_button")
+        ) {
+          Icon(
+            imageVector = Icons.Default.ZoomOutMap,
+            contentDescription = resetZoomLabel,
+            modifier = Modifier.size(16.dp)
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(
+            text = "$resetZoomLabel (${String.format(java.util.Locale.US, "%.1fx", zoomScale)})",
+            style = MaterialTheme.typography.labelMedium
+          )
+        }
+
+        IconButton(
+          onClick = onZoomIn,
+          enabled = canZoomIn,
+          modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("comic_zoom_in_button")
+        ) {
+          Icon(
+            imageVector = Icons.Default.ZoomIn,
+            contentDescription = zoomInLabel
+          )
+        }
+      }
+
+      // 4-way Pan row (enabled when zoomed in)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        IconButton(
+          onClick = onPanLeft,
+          enabled = isZoomed,
+          modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("comic_pan_left_button")
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+            contentDescription = panLeftLabel
+          )
+        }
+
+        IconButton(
+          onClick = onPanUp,
+          enabled = isZoomed,
+          modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("comic_pan_up_button")
+        ) {
+          Icon(
+            imageVector = Icons.Default.KeyboardArrowUp,
+            contentDescription = panUpLabel
+          )
+        }
+
+        IconButton(
+          onClick = onPanDown,
+          enabled = isZoomed,
+          modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("comic_pan_down_button")
+        ) {
+          Icon(
+            imageVector = Icons.Default.KeyboardArrowDown,
+            contentDescription = panDownLabel
+          )
+        }
+
+        IconButton(
+          onClick = onPanRight,
+          enabled = isZoomed,
+          modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("comic_pan_right_button")
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = panRightLabel
+          )
+        }
+      }
+    }
+  }
+}
+

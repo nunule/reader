@@ -18,6 +18,21 @@ interface BookDao {
   @Query("SELECT * FROM books ORDER BY lastReadAt DESC")
   fun getAllBooks(): Flow<List<BookEntity>>
 
+  @Query(
+    """
+    SELECT id, title, author, format, coverColorHex, coverPattern,
+           totalCharacters, currentChapterIndex, currentScrollOffset,
+           createdAt, lastReadAt, category, isFavorite, isPinned,
+           (coverImageData IS NOT NULL AND length(coverImageData) > 0) AS hasCoverImage
+    FROM books
+    ORDER BY lastReadAt DESC
+    """
+  )
+  fun getAllBookSummaries(): Flow<List<BookSummary>>
+
+  @Query("SELECT coverImageData FROM books WHERE id = :bookId")
+  suspend fun getBookCoverData(bookId: Long): ByteArray?
+
   @Query("SELECT * FROM books WHERE id = :id")
   suspend fun getBookById(id: Long): BookEntity?
 
@@ -39,6 +54,25 @@ interface BookDao {
 
   @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC")
   suspend fun getChaptersForBookOnce(bookId: Long): List<ChapterEntity>
+
+  @Query(
+    """
+    SELECT id, bookId, chapterIndex, title, characterCount
+    FROM chapters
+    WHERE bookId = :bookId
+    ORDER BY chapterIndex ASC
+    """
+  )
+  fun getChapterSummariesForBook(bookId: Long): Flow<List<ChapterSummary>>
+
+  @Query(
+    """
+    SELECT * FROM chapters
+    WHERE bookId = :bookId AND chapterIndex BETWEEN :startIndex AND :endIndex
+    ORDER BY chapterIndex ASC
+    """
+  )
+  suspend fun getChaptersInRange(bookId: Long, startIndex: Int, endIndex: Int): List<ChapterEntity>
 
   @Query("SELECT * FROM chapters WHERE bookId = :bookId AND chapterIndex = :index LIMIT 1")
   suspend fun getChapter(bookId: Long, index: Int): ChapterEntity?
@@ -145,6 +179,12 @@ interface BookDao {
 
   @Query("UPDATE books SET category = :newCategory WHERE category = :oldCategory")
   suspend fun renameBookCategory(oldCategory: String, newCategory: String)
+
+  @Query("UPDATE books SET title = :title, author = :author, category = :category WHERE id = :bookId")
+  suspend fun updateBookMetadata(bookId: Long, title: String, author: String, category: String)
+
+  @Query("UPDATE books SET isFavorite = :isFavorite WHERE id = :bookId")
+  suspend fun updateBookFavorite(bookId: Long, isFavorite: Boolean)
 
   @Query("DELETE FROM books WHERE id IN (:bookIds)")
   suspend fun deleteBooksByIds(bookIds: List<Long>)

@@ -82,6 +82,12 @@ object DialogueEngine {
   }
 
   const val DIALOGUE_BG_ANNOTATION_TAG = "dialogue_bg"
+  const val DIALOGUE_SPEAKER_ANNOTATION_TAG = "dialogue_speaker"
+
+  private data class SpeakerRuleMatch(
+    val speakerName: String,
+    val color: Color
+  )
 
   private fun colorToHex(color: Color): String {
     val r = (color.red * 255f).toInt().coerceIn(0, 255)
@@ -98,6 +104,7 @@ object DialogueEngine {
    * Background painting is delegated to WavyDialogueText via DIALOGUE_BG_ANNOTATION_TAG
    * so each dialogue line renders as an organic wavy crayon/highlighter stroke instead
    * of a stiff rectangular box, and inner text inherits the reader's chosen FontWeight.
+   * Speaker identity metadata is also attached via DIALOGUE_SPEAKER_ANNOTATION_TAG.
    */
   fun renderText(
     text: String,
@@ -127,19 +134,31 @@ object DialogueEngine {
       var dialogueCount = 0
 
       for (span in spans) {
-        val matchedRuleColor = findSpeakerRuleColor(text, span.start, speakerColorRules)
+        val matchedRule = findSpeakerRuleMatch(text, span.start, speakerColorRules)
         val activeColor = when {
-          matchedRuleColor != null -> matchedRuleColor
+          matchedRule != null -> matchedRule.color
           cycleSpeakerColors && speakerColorPalette.isNotEmpty() ->
             speakerColorPalette[dialogueCount % speakerColorPalette.size]
           else -> primaryDialogueColor
         }
+        val speakerLabel = when {
+          matchedRule != null -> matchedRule.speakerName
+          cycleSpeakerColors && speakerColorPalette.isNotEmpty() ->
+            "Speaker ${(dialogueCount % speakerColorPalette.size) + 1}"
+          else -> "Speaker 1"
+        }
         val colorHex = colorToHex(activeColor)
 
-        // Attach annotation covering the full dialogue span (preserved across subSequence page splits!)
+        // Attach annotations covering the full dialogue span (preserved across subSequence page splits!)
         addStringAnnotation(
           tag = DIALOGUE_BG_ANNOTATION_TAG,
           annotation = colorHex,
+          start = span.start,
+          end = span.end
+        )
+        addStringAnnotation(
+          tag = DIALOGUE_SPEAKER_ANNOTATION_TAG,
+          annotation = speakerLabel,
           start = span.start,
           end = span.end
         )
@@ -180,11 +199,11 @@ object DialogueEngine {
     }
   }
 
-  private fun findSpeakerRuleColor(
+  private fun findSpeakerRuleMatch(
     text: String,
     quoteStart: Int,
     rules: Map<String, String>
-  ): Color? {
+  ): SpeakerRuleMatch? {
     if (rules.isEmpty() || quoteStart <= 0) return null
     val lineStart = text.lastIndexOf('\n', (quoteStart - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
     val lookbackStart = maxOf(lineStart, quoteStart - 32)
@@ -192,6 +211,7 @@ object DialogueEngine {
 
     // Pick the rule whose speaker keyword appears closest to the opening quote
     var bestIndex = -1
+    var bestSpeaker: String? = null
     var bestHex: String? = null
     for ((speaker, hex) in rules) {
       val trimmed = speaker.trim()
@@ -199,10 +219,18 @@ object DialogueEngine {
       val idx = prefix.lastIndexOf(trimmed)
       if (idx > bestIndex) {
         bestIndex = idx
+        bestSpeaker = trimmed
         bestHex = hex
       }
     }
-    return bestHex?.let { ReaderSettings.parseColorSafe(it) }
+    return if (bestSpeaker != null && bestHex != null) {
+      SpeakerRuleMatch(
+        speakerName = bestSpeaker,
+        color = ReaderSettings.parseColorSafe(bestHex)
+      )
+    } else {
+      null
+    }
   }
 
   fun countDialogues(text: String): Int = findDialogueSpans(text).size

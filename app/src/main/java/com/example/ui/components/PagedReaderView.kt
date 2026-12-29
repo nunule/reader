@@ -43,10 +43,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -101,6 +103,17 @@ private data class RenderSlot(
   val pageCount: Int,
   val chapterIndex: Int,
   val chapterTitle: String
+)
+
+private val PLACEHOLDER_PAGES: List<ReaderPage> = listOf(
+  ReaderPage(
+    pageIndex = 0,
+    isFirstPage = true,
+    startOffset = 0,
+    endOffset = 0,
+    text = AnnotatedString(""),
+    elements = emptyList()
+  )
 )
 
 private data class PageRenderStyle(
@@ -185,10 +198,16 @@ fun PagedReaderView(
   prevStyledBlocks: List<StyledReaderBlock>? = null,
   nextStyledBlocks: List<StyledReaderBlock>? = null,
   onJumpToChapter: (Int) -> Unit = {},
-  onLongPressParagraph: (text: String, startOffset: Int) -> Unit = { _, _ -> }
+  onLongPressParagraph: (text: String, startOffset: Int) -> Unit = { _, _ -> },
+  isAutoReading: Boolean = false,
+  isAutoReadPaused: Boolean = false,
+  onToggleAutoReadPause: (() -> Unit)? = null,
+  keyboardShortcutsEnabled: Boolean = true
 ) {
   val density = LocalDensity.current
   val textMeasurer = rememberTextMeasurer()
+  val injectedCoordinator = LocalPagedPaginationCoordinator.current
+  val paginationCoordinator = injectedCoordinator ?: remember { PagedPaginationCoordinator() }
 
   val titleStyle = remember(
     settings.fontSizeSp,
@@ -249,90 +268,114 @@ fun PagedReaderView(
     val linkRowHeightPx = with(density) { 52.dp.roundToPx() }
     val paragraphSpacingPx = with(density) { settings.paragraphSpacing.roundToPx() }
 
-    val pages = remember(
-      chapterTitle,
-      renderedContent,
-      styledBlocks,
+    val layoutMetrics = remember(
       titleStyle,
       bodyStyle,
       contentWidthPx,
       contentHeightPx,
       titleSpacingPx,
+      imageVerticalPadPx,
+      captionReservePx,
+      linkRowHeightPx,
       paragraphSpacingPx
     ) {
-      if (styledBlocks != null) {
-        PagePaginator.paginateRich(
-          title = chapterTitle,
-          blocks = styledBlocks,
-          titleStyle = titleStyle,
-          bodyStyle = bodyStyle,
-          textMeasurer = textMeasurer,
-          maxWidthPx = contentWidthPx,
-          maxHeightPx = contentHeightPx,
-          titleBottomSpacingPx = titleSpacingPx,
-          imageVerticalPaddingPx = imageVerticalPadPx,
-          captionReservePx = captionReservePx,
-          linkRowHeightPx = linkRowHeightPx,
-          paragraphSpacingPx = paragraphSpacingPx,
-          imageAspectRatioProvider = { EpubImageCache.readAspectRatio(it) }
-        )
-      } else {
-        PagePaginator.paginate(
-          title = chapterTitle,
-          content = renderedContent,
-          titleStyle = titleStyle,
-          bodyStyle = bodyStyle,
-          textMeasurer = textMeasurer,
-          maxWidthPx = contentWidthPx,
-          maxHeightPx = contentHeightPx,
-          titleBottomSpacingPx = titleSpacingPx
-        )
-      }
+      PaginationLayoutMetrics(
+        titleStyle = titleStyle,
+        bodyStyle = bodyStyle,
+        maxWidthPx = contentWidthPx,
+        maxHeightPx = contentHeightPx,
+        titleBottomSpacingPx = titleSpacingPx,
+        imageVerticalPaddingPx = imageVerticalPadPx,
+        captionReservePx = captionReservePx,
+        linkRowHeightPx = linkRowHeightPx,
+        paragraphSpacingPx = paragraphSpacingPx
+      )
     }
 
-    // Pre-paginate adjacent boundary pages so cross-chapter transitions use the exact same page-turn animation!
-    val prevBoundarySlot = remember(
+    val activeKey = remember(chapterTitle, renderedContent, styledBlocks, layoutMetrics) {
+      ChapterPaginationKey.create(
+        title = chapterTitle,
+        styledBlocks = styledBlocks,
+        renderedContent = renderedContent,
+        metrics = layoutMetrics
+      )
+    }
+
+    val prevKey = remember(
       chapterIndex,
       prevChapterTitle,
       prevChapterContent,
       prevStyledBlocks,
-      titleStyle,
-      bodyStyle,
-      contentWidthPx,
-      contentHeightPx,
-      titleSpacingPx,
-      paragraphSpacingPx
+      layoutMetrics
     ) {
       if (chapterIndex > 0 && prevChapterTitle != null && (prevStyledBlocks != null || prevChapterContent != null)) {
-        val prevPages = if (prevStyledBlocks != null) {
-          PagePaginator.paginateRich(
-            title = prevChapterTitle,
-            blocks = prevStyledBlocks,
-            titleStyle = titleStyle,
-            bodyStyle = bodyStyle,
-            textMeasurer = textMeasurer,
-            maxWidthPx = contentWidthPx,
-            maxHeightPx = contentHeightPx,
-            titleBottomSpacingPx = titleSpacingPx,
-            imageVerticalPaddingPx = imageVerticalPadPx,
-            captionReservePx = captionReservePx,
-            linkRowHeightPx = linkRowHeightPx,
-            paragraphSpacingPx = paragraphSpacingPx,
-            imageAspectRatioProvider = { EpubImageCache.readAspectRatio(it) }
-          )
-        } else {
-          PagePaginator.paginate(
-            title = prevChapterTitle,
-            content = prevChapterContent!!,
-            titleStyle = titleStyle,
-            bodyStyle = bodyStyle,
-            textMeasurer = textMeasurer,
-            maxWidthPx = contentWidthPx,
-            maxHeightPx = contentHeightPx,
-            titleBottomSpacingPx = titleSpacingPx
-          )
-        }
-        prevPages.lastOrNull()?.let { lastPage ->
+        ChapterPaginationKey.create(
+          title = prevChapterTitle,
+          styledBlocks = prevStyledBlocks,
+          renderedContent = prevChapterContent,
+          metrics = layoutMetrics
+        )
+      } else null
+    }
+
+    val nextKey = remember(
+      chapterIndex,
+      totalChapters,
+      nextChapterTitle,
+      nextChapterContent,
+      nextStyledBlocks,
+      layoutMetrics
+    ) {
+      if (chapterIndex < totalChapters - 1 && nextChapterTitle != null && (nextStyledBlocks != null || nextChapterContent != null)) {
+        ChapterPaginationKey.create(
+          title = nextChapterTitle,
+          styledBlocks = nextStyledBlocks,
+          renderedContent = nextChapterContent,
+          metrics = layoutMetrics
+        )
+      } else null
+    }
+
+    var activePaginationState by remember {
+      mutableStateOf<Pair<ChapterPaginationKey?, List<ReaderPage>>>(null to emptyList())
+    }
+    var prevBoundaryState by remember {
+      mutableStateOf<Pair<ChapterPaginationKey?, RenderSlot?>>(null to null)
+    }
+    var nextBoundaryState by remember {
+      mutableStateOf<Pair<ChapterPaginationKey?, RenderSlot?>>(null to null)
+    }
+
+    val cachedActivePages = remember(activeKey, paginationCoordinator) {
+      paginationCoordinator.getCached(activeKey)
+    }
+    val cachedPrevPages = remember(prevKey, paginationCoordinator) {
+      prevKey?.let { paginationCoordinator.getCached(it) }
+    }
+    val cachedNextPages = remember(nextKey, paginationCoordinator) {
+      nextKey?.let { paginationCoordinator.getCached(it) }
+    }
+
+    // Paginate active chapter first off composition, then pre-paginate adjacent chapters.
+    // Structured cancellation automatically cancels stale jobs when chapter, content, or layout changes.
+    LaunchedEffect(
+      activeKey,
+      prevKey,
+      nextKey,
+      chapterIndex,
+      prevChapterTitle,
+      nextChapterTitle,
+      textMeasurer,
+      paginationCoordinator
+    ) {
+      val resolvedActive = paginationCoordinator.getCached(activeKey)
+        ?: paginationCoordinator.paginateChapter(activeKey, textMeasurer)
+      activePaginationState = activeKey to resolvedActive
+
+      if (prevKey != null && prevChapterTitle != null) {
+        val prevPages = paginationCoordinator.getCached(prevKey)
+          ?: paginationCoordinator.paginateChapter(prevKey, textMeasurer)
+        val slot = prevPages.lastOrNull()?.let { lastPage ->
           RenderSlot(
             page = lastPage,
             pageIndex = prevPages.lastIndex,
@@ -341,52 +384,15 @@ fun PagedReaderView(
             chapterTitle = prevChapterTitle
           )
         }
-      } else null
-    }
+        prevBoundaryState = prevKey to slot
+      } else {
+        prevBoundaryState = null to null
+      }
 
-    val nextBoundarySlot = remember(
-      chapterIndex,
-      totalChapters,
-      nextChapterTitle,
-      nextChapterContent,
-      nextStyledBlocks,
-      titleStyle,
-      bodyStyle,
-      contentWidthPx,
-      contentHeightPx,
-      titleSpacingPx,
-      paragraphSpacingPx
-    ) {
-      if (chapterIndex < totalChapters - 1 && nextChapterTitle != null && (nextStyledBlocks != null || nextChapterContent != null)) {
-        val nextPages = if (nextStyledBlocks != null) {
-          PagePaginator.paginateRich(
-            title = nextChapterTitle,
-            blocks = nextStyledBlocks,
-            titleStyle = titleStyle,
-            bodyStyle = bodyStyle,
-            textMeasurer = textMeasurer,
-            maxWidthPx = contentWidthPx,
-            maxHeightPx = contentHeightPx,
-            titleBottomSpacingPx = titleSpacingPx,
-            imageVerticalPaddingPx = imageVerticalPadPx,
-            captionReservePx = captionReservePx,
-            linkRowHeightPx = linkRowHeightPx,
-            paragraphSpacingPx = paragraphSpacingPx,
-            imageAspectRatioProvider = { EpubImageCache.readAspectRatio(it) }
-          )
-        } else {
-          PagePaginator.paginate(
-            title = nextChapterTitle,
-            content = nextChapterContent!!,
-            titleStyle = titleStyle,
-            bodyStyle = bodyStyle,
-            textMeasurer = textMeasurer,
-            maxWidthPx = contentWidthPx,
-            maxHeightPx = contentHeightPx,
-            titleBottomSpacingPx = titleSpacingPx
-          )
-        }
-        nextPages.firstOrNull()?.let { firstPage ->
+      if (nextKey != null && nextChapterTitle != null) {
+        val nextPages = paginationCoordinator.getCached(nextKey)
+          ?: paginationCoordinator.paginateChapter(nextKey, textMeasurer)
+        val slot = nextPages.firstOrNull()?.let { firstPage ->
           RenderSlot(
             page = firstPage,
             pageIndex = 0,
@@ -395,8 +401,48 @@ fun PagedReaderView(
             chapterTitle = nextChapterTitle
           )
         }
-      } else null
+        nextBoundaryState = nextKey to slot
+      } else {
+        nextBoundaryState = null to null
+      }
     }
+
+    val resolvedActivePages = cachedActivePages
+      ?: activePaginationState.takeIf { it.first == activeKey }?.second
+    val isPagesReady = resolvedActivePages != null
+    val pages = resolvedActivePages ?: PLACEHOLDER_PAGES
+
+    LaunchedEffect(isPagesReady) {
+      if (!isPagesReady) {
+        while (true) {
+          withFrameNanos { }
+        }
+      }
+    }
+
+    val prevBoundarySlot = if (prevKey != null && prevChapterTitle != null) {
+      cachedPrevPages?.lastOrNull()?.let { lastPage ->
+        RenderSlot(
+          page = lastPage,
+          pageIndex = cachedPrevPages.lastIndex,
+          pageCount = cachedPrevPages.size,
+          chapterIndex = chapterIndex - 1,
+          chapterTitle = prevChapterTitle
+        )
+      } ?: prevBoundaryState.takeIf { it.first == prevKey }?.second
+    } else null
+
+    val nextBoundarySlot = if (nextKey != null && nextChapterTitle != null) {
+      cachedNextPages?.firstOrNull()?.let { firstPage ->
+        RenderSlot(
+          page = firstPage,
+          pageIndex = 0,
+          pageCount = cachedNextPages.size,
+          chapterIndex = chapterIndex + 1,
+          chapterTitle = nextChapterTitle
+        )
+      } ?: nextBoundaryState.takeIf { it.first == nextKey }?.second
+    } else null
 
     val currentOnJumpToChapter by rememberUpdatedState(onJumpToChapter)
 
@@ -447,24 +493,29 @@ fun PagedReaderView(
       }
 
       val currentPages by rememberUpdatedState(pages)
+      val currentIsPagesReady by rememberUpdatedState(isPagesReady)
+      val currentRenderedContent by rememberUpdatedState(renderedContent)
+      val currentStyledBlocks by rememberUpdatedState(styledBlocks)
       val currentOnRestoreConsumed by rememberUpdatedState(onRestoreConsumed)
       val currentOnProgressChanged by rememberUpdatedState(onProgressChanged)
       val currentOnPrevChapter by rememberUpdatedState(onRequestPrevChapterEnd)
       val currentOnNextChapter by rememberUpdatedState(onRequestNextChapter)
 
       val reportPage: (Int) -> Unit = { pageIdx ->
-        val latestPages = currentPages
-        val safeIdx = pageIdx.coerceIn(0, latestPages.lastIndex.coerceAtLeast(0))
-        val page = latestPages.getOrNull(safeIdx)
-        val charOffset = page?.startOffset ?: 0
-        // Keep anchor synced so font size / margin / mode changes stay on the same text
-        anchorCharOffset = charOffset
-        val ratio = if (latestPages.size > 1) {
-          safeIdx.toFloat() / (latestPages.size - 1).toFloat()
-        } else 1f
-        // Never persist fake 100% progress during empty placeholder frames
-        if (renderedContent.isNotEmpty() || latestPages.size > 1) {
-          currentOnProgressChanged(safeIdx, latestPages.size, charOffset, ratio)
+        if (currentIsPagesReady) {
+          val latestPages = currentPages
+          val safeIdx = pageIdx.coerceIn(0, latestPages.lastIndex.coerceAtLeast(0))
+          val page = latestPages.getOrNull(safeIdx)
+          val charOffset = page?.startOffset ?: 0
+          // Keep anchor synced so font size / margin / mode changes stay on the same text
+          anchorCharOffset = charOffset
+          val ratio = if (latestPages.size > 1) {
+            safeIdx.toFloat() / (latestPages.size - 1).toFloat()
+          } else 1f
+          // Never persist fake 100% progress during empty placeholder frames
+          if (currentRenderedContent.isNotEmpty() || !currentStyledBlocks.isNullOrEmpty() || latestPages.size > 1) {
+            currentOnProgressChanged(safeIdx, latestPages.size, charOffset, ratio)
+          }
         }
       }
 
@@ -474,6 +525,7 @@ fun PagedReaderView(
           totalChapters = totalChapters,
           chapterTitle = chapterTitle,
           pages = pages,
+          isPagesReady = isPagesReady,
           prevBoundarySlot = prevBoundarySlot,
           nextBoundarySlot = nextBoundarySlot,
           anchoredPageIndex = anchoredPageIndex,
@@ -490,7 +542,11 @@ fun PagedReaderView(
           onLongPressParagraph = onLongPressParagraph,
           onRequestPrevChapterEnd = { currentOnPrevChapter() },
           onRequestNextChapter = { currentOnNextChapter() },
-          onPageSettled = reportPage
+          onPageSettled = reportPage,
+          isAutoReading = isAutoReading,
+          isAutoReadPaused = isAutoReadPaused,
+          onToggleAutoReadPause = onToggleAutoReadPause,
+          keyboardShortcutsEnabled = keyboardShortcutsEnabled
         )
       } else {
         StackedPageReader(
@@ -498,6 +554,7 @@ fun PagedReaderView(
           totalChapters = totalChapters,
           chapterTitle = chapterTitle,
           pages = pages,
+          isPagesReady = isPagesReady,
           prevBoundarySlot = prevBoundarySlot,
           nextBoundarySlot = nextBoundarySlot,
           anchoredPageIndex = anchoredPageIndex,
@@ -515,7 +572,11 @@ fun PagedReaderView(
           onLongPressParagraph = onLongPressParagraph,
           onRequestPrevChapterEnd = { currentOnPrevChapter() },
           onRequestNextChapter = { currentOnNextChapter() },
-          onPageSettled = reportPage
+          onPageSettled = reportPage,
+          isAutoReading = isAutoReading,
+          isAutoReadPaused = isAutoReadPaused,
+          onToggleAutoReadPause = onToggleAutoReadPause,
+          keyboardShortcutsEnabled = keyboardShortcutsEnabled
         )
       }
     }
@@ -549,6 +610,7 @@ private fun SlidePagerReader(
   totalChapters: Int,
   chapterTitle: String,
   pages: List<ReaderPage>,
+  isPagesReady: Boolean,
   prevBoundarySlot: RenderSlot?,
   nextBoundarySlot: RenderSlot?,
   anchoredPageIndex: Int,
@@ -562,10 +624,22 @@ private fun SlidePagerReader(
   onLongPressParagraph: (String, Int) -> Unit,
   onRequestPrevChapterEnd: () -> Unit,
   onRequestNextChapter: () -> Unit,
-  onPageSettled: (Int) -> Unit
+  onPageSettled: (Int) -> Unit,
+  isAutoReading: Boolean = false,
+  isAutoReadPaused: Boolean = false,
+  onToggleAutoReadPause: (() -> Unit)? = null,
+  keyboardShortcutsEnabled: Boolean = true
 ) {
   val scope = rememberCoroutineScope()
   val density = LocalDensity.current
+  val focusRequester = remember { FocusRequester() }
+  val currentOnToggleAutoReadPause by rememberUpdatedState(onToggleAutoReadPause)
+
+  LaunchedEffect(keyboardShortcutsEnabled) {
+    if (keyboardShortcutsEnabled) {
+      runCatching { focusRequester.requestFocus() }
+    }
+  }
 
   val hasPrevBoundary = prevBoundarySlot != null
   val hasNextBoundary = nextBoundarySlot != null
@@ -623,7 +697,8 @@ private fun SlidePagerReader(
   }
 
   // Handle explicit chapter-restore / bookmark jumps once per unique requestId
-  LaunchedEffect(matchingRestore?.requestId, pages.size, currentStartSlot) {
+  LaunchedEffect(matchingRestore?.requestId, isPagesReady, pages.size, currentStartSlot) {
+    if (!isPagesReady) return@LaunchedEffect
     val req = matchingRestore ?: return@LaunchedEffect
     if (req.requestId != lastHandledRequestId) {
       val latestPages = currentPages
@@ -643,13 +718,17 @@ private fun SlidePagerReader(
   }
 
   // Re-anchor cleanly ONLY when pagination layout actually changes (font size, margins, chapter load)
-  LaunchedEffect(layoutKey) {
+  LaunchedEffect(layoutKey, isPagesReady) {
+    if (!isPagesReady) return@LaunchedEffect
+    val hasPendingRestore = matchingRestore != null && matchingRestore.requestId != lastHandledRequestId
+    if (hasPendingRestore) return@LaunchedEffect
     val latestPages = currentPages
     val clampedPage = currentAnchoredPage.coerceIn(0, latestPages.lastIndex.coerceAtLeast(0))
     val targetSlot = (currentStartSlotState + clampedPage).coerceIn(0, currentSlots.lastIndex.coerceAtLeast(0))
     if (pagerState.currentPage != targetSlot) {
       pagerState.scrollToPage(targetSlot)
     }
+    currentOnPageSettled(clampedPage)
   }
 
   // Report settled page or trigger seamless cross-chapter switch when landing on a boundary slot
@@ -774,6 +853,26 @@ private fun SlidePagerReader(
     },
     modifier = Modifier
       .fillMaxSize()
+      .readerAccessibilityControls(
+        onPreviousPage = { turnTo(-1) },
+        onNextPage = { turnTo(1) },
+        onToggleControls = { currentOnToggleControls() },
+        onToggleAutoReadPause = currentOnToggleAutoReadPause,
+        isAutoReading = isAutoReading,
+        isAutoReadPaused = isAutoReadPaused,
+        onHighlightParagraph = {
+          val slot = currentSlots.getOrNull(pagerState.currentPage)
+          if (slot != null && slot.chapterIndex == chapterIndex) {
+            val extracted = extractLongPressedParagraph(slot.page, 0.5f)
+              ?: extractLongPressedParagraph(slot.page, 0f)
+            extracted?.let { (para, startOff) ->
+              currentOnLongPressParagraph(para, startOff)
+            }
+          }
+        },
+        keyboardShortcutsEnabled = keyboardShortcutsEnabled,
+        focusRequester = focusRequester
+      )
       .nestedScroll(edgeScrollConnection)
       .pointerInput(renderStyle.settings.tapToTurnPageEnabled, renderStyle.settings.tapZonePreset, chapterIndex) {
         detectTapGestures(
@@ -821,6 +920,7 @@ private fun StackedPageReader(
   totalChapters: Int,
   chapterTitle: String,
   pages: List<ReaderPage>,
+  isPagesReady: Boolean,
   prevBoundarySlot: RenderSlot?,
   nextBoundarySlot: RenderSlot?,
   anchoredPageIndex: Int,
@@ -835,10 +935,22 @@ private fun StackedPageReader(
   onLongPressParagraph: (String, Int) -> Unit,
   onRequestPrevChapterEnd: () -> Unit,
   onRequestNextChapter: () -> Unit,
-  onPageSettled: (Int) -> Unit
+  onPageSettled: (Int) -> Unit,
+  isAutoReading: Boolean = false,
+  isAutoReadPaused: Boolean = false,
+  onToggleAutoReadPause: (() -> Unit)? = null,
+  keyboardShortcutsEnabled: Boolean = true
 ) {
   val scope = rememberCoroutineScope()
   val density = LocalDensity.current
+  val focusRequester = remember { FocusRequester() }
+  val currentOnToggleAutoReadPause by rememberUpdatedState(onToggleAutoReadPause)
+
+  LaunchedEffect(keyboardShortcutsEnabled, mode) {
+    if (keyboardShortcutsEnabled) {
+      runCatching { focusRequester.requestFocus() }
+    }
+  }
 
   var currentPage by remember { mutableIntStateOf(anchoredPageIndex.coerceIn(0, pages.lastIndex.coerceAtLeast(0))) }
   // animProgress in [-1f..1f]: >0 turning forward to next page/chapter, <0 turning backward to prev page/chapter
@@ -876,7 +988,8 @@ private fun StackedPageReader(
   }
 
   // Handle explicit chapter-restore / bookmark jumps once per unique requestId
-  LaunchedEffect(matchingRestore?.requestId, pages.size) {
+  LaunchedEffect(matchingRestore?.requestId, isPagesReady, pages.size) {
+    if (!isPagesReady) return@LaunchedEffect
     val req = matchingRestore ?: return@LaunchedEffect
     if (req.requestId != lastHandledRequestId) {
       turnJob?.cancel()
@@ -900,7 +1013,10 @@ private fun StackedPageReader(
   }
 
   // Re-anchor cleanly ONLY when pagination layout actually changes (font size, margins, chapter load)
-  LaunchedEffect(layoutKey) {
+  LaunchedEffect(layoutKey, isPagesReady) {
+    if (!isPagesReady) return@LaunchedEffect
+    val hasPendingRestore = matchingRestore != null && matchingRestore.requestId != lastHandledRequestId
+    if (hasPendingRestore) return@LaunchedEffect
     turnJob?.cancel()
     turnJob = null
     pendingTargetPage = null
@@ -1023,6 +1139,26 @@ private fun StackedPageReader(
     modifier = Modifier
       .fillMaxSize()
       .clipToBounds()
+      .readerAccessibilityControls(
+        onPreviousPage = { startTurn(-1) },
+        onNextPage = { startTurn(1) },
+        onToggleControls = { currentOnToggleControls() },
+        onToggleAutoReadPause = currentOnToggleAutoReadPause,
+        isAutoReading = isAutoReading,
+        isAutoReadPaused = isAutoReadPaused,
+        onHighlightParagraph = {
+          val page = currentPages.getOrNull(currentPage.coerceIn(0, currentPages.lastIndex.coerceAtLeast(0)))
+          if (page != null) {
+            val extracted = extractLongPressedParagraph(page, 0.5f)
+              ?: extractLongPressedParagraph(page, 0f)
+            extracted?.let { (para, startOff) ->
+              currentOnLongPressParagraph(para, startOff)
+            }
+          }
+        },
+        keyboardShortcutsEnabled = keyboardShortcutsEnabled,
+        focusRequester = focusRequester
+      )
       .pointerInput(renderStyle.settings.tapToTurnPageEnabled, renderStyle.settings.tapZonePreset, mode, chapterIndex) {
         detectTapGestures(
           onLongPress = { offset ->
@@ -1398,6 +1534,8 @@ private fun SlotPageContent(
                   textColor = settings.theme.textColor,
                   isDarkTheme = settings.theme.isDark,
                   maxHeightDp = with(density) { element.heightPx.toDp() },
+                  mutedTextColor = settings.theme.mutedTextColor,
+                  mutedIconColor = settings.theme.mutedIconColor,
                   modifier = Modifier.fillMaxWidth()
                 )
               }
@@ -1442,6 +1580,8 @@ private fun SlotPageContent(
         showBattery = settings.showStatusBarBattery,
         showPage = settings.showStatusBarPage,
         showProgress = settings.showStatusBarProgress,
+        mutedTextColor = settings.theme.mutedTextColor,
+        mutedIconColor = settings.theme.mutedIconColor,
         modifier = Modifier.align(Alignment.BottomCenter)
       )
     }

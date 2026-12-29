@@ -81,6 +81,7 @@ class ScrollOptimizationTest {
   private lateinit var database: AppDatabase
   private lateinit var countingDao: CountingBookDao
   private lateinit var prefsManager: PreferencesManager
+  private val createdViewModels = mutableListOf<ReaderViewModel>()
 
   @Before
   fun setUp() {
@@ -103,6 +104,9 @@ class ScrollOptimizationTest {
 
   @After
   fun tearDown() {
+    createdViewModels.forEach { it.closeReader() }
+    createdViewModels.clear()
+    Thread.sleep(50)
     database.close()
   }
 
@@ -112,8 +116,9 @@ class ScrollOptimizationTest {
       db = database,
       bookDao = countingDao,
       ioDispatcher = Dispatchers.Unconfined,
+      seedSampleBooksOnInit = false,
       progressDebounceMs = debounceMs
-    )
+    ).also { createdViewModels.add(it) }
   }
 
   private suspend fun seedBookWithChapters(
