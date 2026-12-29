@@ -102,8 +102,19 @@ fun ReaderLifeApp(viewModel: ReaderViewModel) {
     }
   }
 
+  val showPrivacyLock = isAppLocked && lockConfig.enabled && lockConfig.hasPinConfigured
+
   Box(modifier = Modifier.fillMaxSize()) {
-    if (activeBook != null) {
+    if (showPrivacyLock) {
+      // Full-screen Privacy Lock Overlay (PIN + Native Biometrics)
+      // Conditionally composed to isolate background screens from TalkBack and keyboard focus
+      PrivacyLockOverlay(
+        biometricEnabled = lockConfig.biometricEnabled,
+        onVerifyPin = { pin -> viewModel.verifyPrivacyPin(pin) },
+        onUnlocked = { viewModel.unlockApp() },
+        modifier = Modifier.fillMaxSize()
+      )
+    } else if (activeBook != null) {
       ReaderScreen(
         viewModel = viewModel,
         book = activeBook!!,
@@ -157,16 +168,6 @@ fun ReaderLifeApp(viewModel: ReaderViewModel) {
           )
         }
       }
-    }
-
-    // Full-screen Privacy Lock Overlay (PIN + Native Biometrics)
-    if (isAppLocked && lockConfig.enabled && lockConfig.hasPinConfigured) {
-      PrivacyLockOverlay(
-        biometricEnabled = lockConfig.biometricEnabled,
-        onVerifyPin = { pin -> viewModel.verifyPrivacyPin(pin) },
-        onUnlocked = { viewModel.unlockApp() },
-        modifier = Modifier.fillMaxSize()
-      )
     }
   }
 }

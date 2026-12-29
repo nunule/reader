@@ -48,6 +48,7 @@ val md_theme_light_surface = Color(0xFFFFFFFF)
 val md_theme_light_onSurface = Color(0xFF18181B)
 val md_theme_light_surfaceVariant = Color(0xFFEFEFF2)
 val md_theme_light_onSurfaceVariant = Color(0xFF71717A)
+val md_theme_light_outline = Color(0xFF71717A)
 val md_theme_light_outlineVariant = Color(0xFFE4E4E7)
 
 // Dark Theme — True Matte Obsidian & Silver Ink
@@ -63,6 +64,7 @@ val md_theme_dark_surface = Color(0xFF141417)
 val md_theme_dark_onSurface = Color(0xFFF4F4F5)
 val md_theme_dark_surfaceVariant = Color(0xFF202024)
 val md_theme_dark_onSurfaceVariant = Color(0xFFA1A1AA)
+val md_theme_dark_outline = Color(0xFF8E8E93)
 val md_theme_dark_outlineVariant = Color(0xFF27272A)
 
 // ============================================================================
