@@ -335,6 +335,8 @@ internal fun ScrollReaderStatusBar(
   showPage: Boolean,
   showProgress: Boolean,
   modifier: Modifier = Modifier,
+  mutedTextColor: Color = textColor,
+  mutedIconColor: Color = textColor,
   onProgressRecomposed: ((Int) -> Unit)? = null
 ) {
   val bookProgressPercent by remember(lazyListState, currentChapterIndex, totalChapters) {
@@ -357,6 +359,8 @@ internal fun ScrollReaderStatusBar(
     showBattery = showBattery,
     showPage = showPage,
     showProgress = showProgress,
+    mutedTextColor = mutedTextColor,
+    mutedIconColor = mutedIconColor,
     modifier = modifier
   )
 }
@@ -655,7 +659,7 @@ fun ReaderScreen(
       while (isAutoReading && !isAutoReadPaused) {
         delay(16L)
         val pxPerFrame = (settings.autoScrollSpeed * 0.45f * density.density).coerceIn(0.4f, 18f)
-        if (lazyListState.layoutInfo.visibleItemsInfo.isNotEmpty() && !lazyListState.canScrollForward) {
+        if (lazyListState.layoutInfo.visibleItemsInfo.isNotEmpty() && lazyListState.canScrollBackward && !lazyListState.canScrollForward) {
           val curIdx = chapter?.chapterIndex ?: 0
           if (curIdx < chapters.size - 1) {
             viewModel.nextChapter()

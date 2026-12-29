@@ -954,10 +954,13 @@ class ReaderViewModel internal constructor(
         lastReadAt = now
       )
       _activeBook.value = updated
+      viewModelScope.launch(ioDispatcher) {
+        bookDao.updateProgress(bookId, index, safeOffset, now)
+      }
 
       val missingIndices = range.filter { it !in _chapterWindow.value }
-      chapterLoadJob = viewModelScope.launch {
-        if (missingIndices.isNotEmpty()) {
+      if (missingIndices.isNotEmpty()) {
+        chapterLoadJob = viewModelScope.launch {
           val loaded = withContext(ioDispatcher) {
             bookDao.getChaptersInRange(bookId, missingIndices.first(), missingIndices.last())
           }
@@ -966,9 +969,6 @@ class ReaderViewModel internal constructor(
           val merged = _chapterWindow.value.toMutableMap()
           loaded.forEach { merged[it.chapterIndex] = it }
           applyChapterWindow(index, merged)
-        }
-        withContext(ioDispatcher) {
-          bookDao.updateProgress(bookId, index, safeOffset, now)
         }
       }
       return
