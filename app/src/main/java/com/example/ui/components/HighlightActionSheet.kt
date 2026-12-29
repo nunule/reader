@@ -209,7 +209,8 @@ fun HighlightActionSheetContent(
         text = if (existingHighlight != null) "编辑划线与笔记" else "选句划线与批注",
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurface
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.semanticHeading()
       )
       Row(verticalAlignment = Alignment.CenterVertically) {
         if (sentences.size > 1) {
@@ -248,33 +249,49 @@ fun HighlightActionSheetContent(
     ) {
       sentences.forEachIndexed { idx, sentence ->
         val isSelected = idx in selectedIndices
-        Surface(
-          shape = RoundedCornerShape(12.dp),
-          color = if (isSelected) highlightTint.copy(alpha = selectedChipAlpha) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-          border = BorderStroke(
-            width = if (isSelected) 1.2.dp else 0.5.dp,
-            color = if (isSelected) MaterialTheme.colorScheme.primary else hairline
-          ),
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable {
-              selectedIndices = if (isSelected && selectedIndices.size > 1) {
-                selectedIndices - idx
-              } else {
-                selectedIndices + idx
-              }
+        AccessibleSelectableCard(
+          selected = isSelected,
+          onClick = {
+            selectedIndices = if (isSelected && selectedIndices.size > 1) {
+              selectedIndices - idx
+            } else {
+              selectedIndices + idx
             }
-            .testTag("highlight_sentence_$idx")
+          },
+          mode = SelectableCardMode.MULTI_CHECKBOX,
+          shape = RoundedCornerShape(12.dp),
+          containerColor = if (isSelected) highlightTint.copy(alpha = selectedChipAlpha) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+          borderColor = if (isSelected) MaterialTheme.colorScheme.primary else hairline,
+          selectedBorderWidth = 1.2.dp,
+          unselectedBorderWidth = 0.5.dp,
+          testTag = "highlight_sentence_$idx",
+          modifier = Modifier.fillMaxWidth()
         ) {
-          Text(
-            text = sentence.text,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            lineHeight = 20.sp,
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-          )
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = sentence.text,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              lineHeight = 20.sp,
+              maxLines = 4,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f)
+            )
+            if (isSelected) {
+              Spacer(modifier = Modifier.width(8.dp))
+              Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp)
+              )
+            }
+          }
         }
       }
     }

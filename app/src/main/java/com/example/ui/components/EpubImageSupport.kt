@@ -273,7 +273,7 @@ fun EpubInlineImage(
         ) {
           Image(
             bitmap = state.bitmap,
-            contentDescription = meaningfulAlt ?: "书籍插图",
+            contentDescription = if (meaningfulAlt != null) null else "书籍插图",
             contentScale = ContentScale.Fit,
             modifier = Modifier
               .fillMaxWidth()
@@ -322,7 +322,7 @@ fun EpubInlineImage(
           ) {
             Icon(
               imageVector = Icons.Default.BrokenImage,
-              contentDescription = "插图无法显示",
+              contentDescription = null,
               tint = mutedIconColor,
               modifier = Modifier.size(26.dp)
             )

@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -115,7 +117,9 @@ fun UiStyleSelectorSection(
     Spacer(modifier = Modifier.height(12.dp))
 
     Row(
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .selectableGroup(),
       horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
       UiStylePreviewOptionCard(
@@ -174,8 +178,11 @@ private fun UiStylePreviewOptionCard(
     border = BorderStroke(if (isSelected) 1.8.dp else 0.75.dp, borderColor),
     modifier = modifier
       .clip(cardShape)
-      .semantics { selected = isSelected }
-      .clickable(role = Role.RadioButton, onClick = onClick)
+      .selectable(
+        selected = isSelected,
+        role = Role.RadioButton,
+        onClick = onClick
+      )
   ) {
     Column(
       modifier = Modifier.padding(10.dp),
@@ -220,7 +227,7 @@ private fun UiStylePreviewOptionCard(
           ) {
             Icon(
               imageVector = Icons.Default.Check,
-              contentDescription = "已选中",
+              contentDescription = null,
               tint = MaterialTheme.colorScheme.onPrimary,
               modifier = Modifier.size(13.dp)
             )

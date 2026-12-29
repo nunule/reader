@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,9 +17,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,13 +62,22 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BookSummary
 import com.example.data.ReadingSessionEntity
+import com.example.ui.components.AccessibleSegmentedControl
+import com.example.ui.components.semanticHeading
 import com.example.ui.theme.BrandCoral
 import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.isPixelStyle
@@ -107,7 +119,8 @@ fun StatsScreen(
             fontWeight = FontWeight.Bold,
             fontFamily = PlusJakartaSansFontFamily,
             letterSpacing = (-0.6).sp,
-            color = MaterialTheme.colorScheme.onBackground
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.semanticHeading()
           )
         },
         actions = {
@@ -156,55 +169,15 @@ fun StatsScreen(
         .verticalScroll(rememberScrollState())
     ) {
       // Period Selector: Pixel Material 3 Pill Bar vs Apple Segmented Control
-      Surface(
-        color = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceVariant,
-        shape = if (pixelStyle) CircleShape else RoundedCornerShape(12.dp),
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 6.dp)
-          .testTag("stats_period_tab_row")
-      ) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(if (pixelStyle) 4.dp else 3.dp),
-          horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-          StatsPeriod.entries.forEach { period ->
-            val isSelected = selectedPeriod == period
-            val itemShape = if (pixelStyle) CircleShape else RoundedCornerShape(9.dp)
-            Surface(
-              color = when {
-                isSelected && pixelStyle -> MaterialTheme.colorScheme.secondaryContainer
-                isSelected -> MaterialTheme.colorScheme.surface
-                else -> Color.Transparent
-              },
-              shape = itemShape,
-              border = if (isSelected && !pixelStyle) BorderStroke(0.5.dp, hairline) else null,
-              shadowElevation = if (isSelected && !pixelStyle) 1.dp else 0.dp,
-              modifier = Modifier
-                .weight(1f)
-                .height(if (pixelStyle) 38.dp else 36.dp)
-                .clip(itemShape)
-                .clickable { viewModel.setStatsPeriod(period) }
-            ) {
-              Box(contentAlignment = Alignment.Center) {
-                Text(
-                  text = period.label,
-                  fontSize = 12.sp,
-                  fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                  color = when {
-                    isSelected && pixelStyle -> MaterialTheme.colorScheme.onSecondaryContainer
-                    isSelected -> MaterialTheme.colorScheme.onSurface
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                  },
-                  fontFamily = PlusJakartaSansFontFamily
-                )
-              }
-            }
-          }
-        }
-      }
+      AccessibleSegmentedControl(
+        options = StatsPeriod.entries.map { it.label },
+        selectedIndex = StatsPeriod.entries.indexOf(selectedPeriod).coerceAtLeast(0),
+        onSelect = { index ->
+          StatsPeriod.entries.getOrNull(index)?.let { viewModel.setStatsPeriod(it) }
+        },
+        containerTestTag = "stats_period_tab_row",
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+      )
 
       Spacer(modifier = Modifier.height(14.dp))
 
@@ -265,7 +238,8 @@ fun StatsScreen(
                     },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semanticHeading()
                   )
                 }
 
@@ -289,7 +263,7 @@ fun StatsScreen(
                 bars = statsData.chartBars,
                 modifier = Modifier
                   .fillMaxWidth()
-                  .height(180.dp)
+                  .heightIn(min = 180.dp)
               )
             }
           }
@@ -340,7 +314,9 @@ fun StatsScreen(
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp, start = 2.dp)
+            modifier = Modifier
+              .padding(top = 6.dp, start = 2.dp)
+              .semanticHeading()
           )
 
           if (statsData.recentSessions.isEmpty()) {
@@ -413,7 +389,8 @@ fun YearlyGoalCard(
             text = "年度读完目标",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.semanticHeading()
           )
         }
         Text(
@@ -479,7 +456,27 @@ fun ModernHeroStatsCard(
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically
     ) {
-      Column(modifier = Modifier.weight(1f)) {
+      val heroSubtitle = when {
+        period == StatsPeriod.DAY -> "今日目标 $totalMinutes / $dailyGoalMinutes 分钟"
+        period == StatsPeriod.YEAR || period == StatsPeriod.TOTAL -> "已读完 $completedBooksCount / $yearlyGoalBooks 本"
+        totalMinutes > 0 -> "持续阅读，静水流深"
+        else -> "静候翻开今日第一页"
+      }
+      val heroSummaryDescription = buildString {
+        append("${period.label}阅读时长，")
+        if (hours > 0) append("$hours 小时 ")
+        append("$mins 分钟，")
+        append(heroSubtitle)
+      }
+
+      Column(
+        modifier = Modifier
+          .weight(1f)
+          .semantics(mergeDescendants = true) {
+            contentDescription = heroSummaryDescription
+          }
+          .testTag("stats_hero_summary")
+      ) {
         Text(
           text = "${period.label}阅读时长",
           style = MaterialTheme.typography.labelMedium,
@@ -528,24 +525,33 @@ fun ModernHeroStatsCard(
         Spacer(modifier = Modifier.height(6.dp))
 
         Text(
-          text = when {
-            period == StatsPeriod.DAY -> "今日目标 $totalMinutes / $dailyGoalMinutes 分钟"
-            period == StatsPeriod.YEAR || period == StatsPeriod.TOTAL -> "已读完 $completedBooksCount / $yearlyGoalBooks 本"
-            totalMinutes > 0 -> "持续阅读，静水流深"
-            else -> "静候翻开今日第一页"
-          },
+          text = heroSubtitle,
           style = MaterialTheme.typography.labelSmall,
           color = heroSubColor
         )
       }
 
       if (goalProgress != null) {
+        val fontScale = LocalDensity.current.fontScale
+        val ringSize = (66f * fontScale.coerceAtLeast(1f)).dp
+        val progressPercent = (goalProgress * 100).toInt()
+        val ringDescription = if (period == StatsPeriod.DAY) {
+          "今日目标完成 $progressPercent%"
+        } else {
+          "年度目标完成 $progressPercent%"
+        }
         Spacer(modifier = Modifier.width(12.dp))
         Box(
-          modifier = Modifier.size(66.dp),
+          modifier = Modifier
+            .size(ringSize)
+            .semantics(mergeDescendants = true) {
+              contentDescription = ringDescription
+              progressBarRangeInfo = ProgressBarRangeInfo(goalProgress, 0f..1f)
+            }
+            .testTag("stats_hero_goal_ring"),
           contentAlignment = Alignment.Center
         ) {
-          Canvas(modifier = Modifier.fillMaxSize()) {
+          Canvas(modifier = Modifier.fillMaxSize().clearAndSetSemantics {}) {
             val stroke = 5.5.dp.toPx()
             drawArc(
               color = trackColor,
@@ -563,7 +569,7 @@ fun ModernHeroStatsCard(
             )
           }
           Text(
-            text = "${(goalProgress * 100).toInt()}%",
+            text = "$progressPercent%",
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             fontFamily = PlusJakartaSansFontFamily,
@@ -580,64 +586,120 @@ fun ModernBarChart(
   bars: List<ChartBarData>,
   modifier: Modifier = Modifier
 ) {
+  if (bars.isEmpty()) {
+    Box(modifier = modifier)
+    return
+  }
+
   val pixelStyle = isPixelStyle
   val primaryColor = MaterialTheme.colorScheme.primary
   val highlightColor = if (pixelStyle) MaterialTheme.colorScheme.tertiary else BrandCoral
   val neutralColor = MaterialTheme.colorScheme.outline
   val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-  val textColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+  val fontScale = LocalDensity.current.fontScale
+  val useHorizontalScroll = bars.size > 7 && fontScale > 1.3f
 
-  Canvas(modifier = modifier) {
-    if (bars.isEmpty()) return@Canvas
+  val maxVal = remember(bars) {
+    bars.maxOfOrNull { it.valueMinutes }?.coerceAtLeast(10f) ?: 10f
+  }
+  val hasSubsetHighlight = remember(bars) {
+    bars.any { it.isHighlighted } && !bars.all { it.isHighlighted }
+  }
+  val barAreaHeight = 136.dp
+  val barMaxHeightDp = 122f
 
-    val maxVal = bars.maxOfOrNull { it.valueMinutes }?.coerceAtLeast(10f) ?: 10f
-    val spacing = 10.dp.toPx()
-    val availableWidth = size.width - spacing * (bars.size + 1)
-    val barWidth = (availableWidth / bars.size).coerceIn(12f, 38f)
-    val chartHeight = size.height - 26.dp.toPx()
-
-    val gridLines = 3
-    for (g in 1..gridLines) {
-      val lineY = chartHeight * (1f - g.toFloat() / (gridLines + 1))
-      drawLine(
-        color = gridColor,
-        start = Offset(0f, lineY),
-        end = Offset(size.width, lineY),
-        strokeWidth = 0.5.dp.toPx()
-      )
+  Box(modifier = modifier) {
+    // Decorative background grid lines
+    Canvas(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(barAreaHeight)
+        .clearAndSetSemantics {}
+    ) {
+      val gridLines = 3
+      for (g in 1..gridLines) {
+        val lineY = size.height * (1f - g.toFloat() / (gridLines + 1))
+        drawLine(
+          color = gridColor,
+          start = Offset(0f, lineY),
+          end = Offset(size.width, lineY),
+          strokeWidth = 0.5.dp.toPx()
+        )
+      }
     }
 
-    bars.forEachIndexed { i, bar ->
-      val x = spacing + i * (barWidth + spacing)
-      val barHeight = (bar.valueMinutes / maxVal * chartHeight).coerceAtLeast(5f)
-      val y = chartHeight - barHeight
+    val rowModifier = if (useHorizontalScroll) {
+      Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+    } else {
+      Modifier.fillMaxWidth()
+    }
 
-      val barColor = when {
-        bar.isHighlighted && bar.valueMinutes > 0 -> highlightColor
-        bar.valueMinutes > 0 -> primaryColor.copy(alpha = 0.8f)
-        else -> neutralColor
-      }
-
-      drawRoundRect(
-        color = barColor,
-        topLeft = Offset(x, y),
-        size = Size(barWidth, barHeight),
-        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-      )
-
-      drawContext.canvas.nativeCanvas.apply {
-        val paint = android.graphics.Paint().apply {
-          color = textColor
-          textSize = 10.sp.toPx()
-          textAlign = android.graphics.Paint.Align.CENTER
-          isAntiAlias = true
+    Row(
+      modifier = rowModifier,
+      horizontalArrangement = Arrangement.spacedBy(if (bars.size > 8) 4.dp else 8.dp),
+      verticalAlignment = Alignment.Bottom
+    ) {
+      bars.forEachIndexed { index, bar ->
+        val isCurrentHighlight = hasSubsetHighlight && bar.isHighlighted
+        val barColor = when {
+          bar.isHighlighted && bar.valueMinutes > 0 -> highlightColor
+          bar.valueMinutes > 0 -> primaryColor.copy(alpha = 0.8f)
+          else -> neutralColor
         }
-        drawText(
-          bar.label,
-          x + barWidth / 2,
-          size.height - 4.dp.toPx(),
-          paint
-        )
+        val barHeightDp = (bar.valueMinutes / maxVal * barMaxHeightDp).coerceAtLeast(5f).dp
+        val minutesRounded = bar.valueMinutes.toInt()
+        val barDescription = buildString {
+          append("${bar.label}，${minutesRounded} 分钟")
+          if (isCurrentHighlight) append("，当前时段")
+        }
+
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          modifier = Modifier
+            .then(if (useHorizontalScroll) Modifier.widthIn(min = 44.dp) else Modifier.weight(1f))
+            .semantics(mergeDescendants = true) {
+              contentDescription = barDescription
+            }
+            .testTag("stats_chart_bar_$index")
+        ) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(barAreaHeight),
+            contentAlignment = Alignment.BottomCenter
+          ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+              if (isCurrentHighlight) {
+                Box(
+                  modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(highlightColor)
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+              }
+              Box(
+                modifier = Modifier
+                  .width(if (bars.size > 8) 12.dp else 20.dp)
+                  .height(barHeightDp)
+                  .clip(RoundedCornerShape(4.dp))
+                  .background(barColor)
+              )
+            }
+          }
+          Spacer(modifier = Modifier.height(6.dp))
+          Text(
+            text = bar.label,
+            fontSize = 10.sp,
+            fontWeight = if (isCurrentHighlight) FontWeight.Bold else FontWeight.Normal,
+            color = if (isCurrentHighlight) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+          )
+        }
       }
     }
   }
@@ -653,7 +715,7 @@ fun ModernMetricMiniCard(
 ) {
   val pixelStyle = isPixelStyle
   Card(
-    modifier = modifier,
+    modifier = modifier.semantics(mergeDescendants = true) {},
     shape = RoundedCornerShape(if (pixelStyle) 22.dp else 16.dp),
     colors = CardDefaults.cardColors(
       containerColor = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface
@@ -717,7 +779,9 @@ fun ModernSessionRecordItem(session: ReadingSessionEntity) {
   val pixelStyle = isPixelStyle
 
   Card(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .semantics(mergeDescendants = true) {},
     shape = RoundedCornerShape(if (pixelStyle) 20.dp else 14.dp),
     colors = CardDefaults.cardColors(
       containerColor = if (pixelStyle) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface

@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -99,7 +100,8 @@ fun ReaderSearchSheetContent(
           text = "书内全文搜索",
           style = MaterialTheme.typography.titleMedium,
           fontWeight = FontWeight.SemiBold,
-          color = MaterialTheme.colorScheme.onSurface
+          color = MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.semanticHeading()
         )
         if (bookTitle.isNotBlank()) {
           Text(
@@ -122,6 +124,7 @@ fun ReaderSearchSheetContent(
     OutlinedTextField(
       value = query,
       onValueChange = { query = it },
+      label = { Text("搜索书内内容") },
       placeholder = { Text("输入关键词搜索全书章节…", fontSize = 14.sp) },
       leadingIcon = {
         Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -161,7 +164,9 @@ fun ReaderSearchSheetContent(
           text = if (isSearching) "正在搜索全书…" else "共找到 ${results.size} 处匹配",
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.testTag("reader_search_count")
+          modifier = Modifier
+            .liveStatus(LiveRegionMode.Polite)
+            .testTag("reader_search_count")
         )
         if (isSearching) {
           CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
@@ -196,7 +201,8 @@ fun ReaderSearchSheetContent(
           Text(
             text = "未在全书中找到「${query.trim()}」",
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.liveStatus(LiveRegionMode.Polite)
           )
         }
       }

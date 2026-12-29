@@ -65,6 +65,9 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -84,6 +87,7 @@ import com.example.ui.theme.BrandIndigo
 import com.example.viewmodel.PageTurnEvent
 import com.example.viewmodel.ScrollRestoreRequest
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -469,6 +473,16 @@ fun PagedReaderView(
       )
     }
 
+    val settledPageIndexState = remember { mutableIntStateOf(-1) }
+    val settledPageCountState = remember { mutableIntStateOf(0) }
+
+    PagedReaderLiveStatus(
+      chapterIndex = chapterIndex,
+      chapterTitle = chapterTitle,
+      settledPageIndexState = settledPageIndexState,
+      settledPageCountState = settledPageCountState
+    )
+
     // Track restore & internal char offset per chapter without feeding live progress back as an input
     key(chapterIndex) {
       val matchingRestore = restoreRequest?.takeIf { it.chapterIndex == chapterIndex }
@@ -514,6 +528,8 @@ fun PagedReaderView(
           } else 1f
           // Never persist fake 100% progress during empty placeholder frames
           if (currentRenderedContent.isNotEmpty() || !currentStyledBlocks.isNullOrEmpty() || latestPages.size > 1) {
+            settledPageIndexState.intValue = safeIdx
+            settledPageCountState.intValue = latestPages.size
             currentOnProgressChanged(safeIdx, latestPages.size, charOffset, ratio)
           }
         }
@@ -1505,7 +1521,9 @@ private fun SlotPageContent(
           text = AnnotatedString(slot.chapterTitle),
           style = renderStyle.titleStyle,
           isDarkTheme = settings.theme.isDark,
-          modifier = Modifier.padding(bottom = renderStyle.titleBottomSpacing)
+          modifier = Modifier
+            .padding(bottom = renderStyle.titleBottomSpacing)
+            .semanticHeading()
         )
       }
       val density = LocalDensity.current
@@ -1616,7 +1634,7 @@ fun InBookTocLinkRow(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .heightIn(min = 44.dp)
+        .heightIn(min = 48.dp)
         .padding(horizontal = 12.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1624,17 +1642,17 @@ fun InBookTocLinkRow(
         text = label,
         style = bodyStyle.copy(
           color = accentColor,
-          fontSize = bodyStyle.fontSize.let { if (it.isSp) (it.value - 1f).coerceIn(13f, 22f).sp else 16.sp },
-          lineHeight = bodyStyle.fontSize.let { if (it.isSp) (it.value * 1.35f).coerceIn(18f, 30f).sp else 22.sp }
+          fontSize = bodyStyle.fontSize.let { if (it.isSp) (it.value - 1f).coerceAtLeast(13f).sp else 16.sp },
+          lineHeight = bodyStyle.fontSize.let { if (it.isSp) (it.value * 1.35f).coerceAtLeast(18f).sp else 22.sp }
         ),
-        maxLines = 1,
+        maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.weight(1f)
       )
       Spacer(modifier = Modifier.width(8.dp))
       Icon(
         imageVector = Icons.Default.ChevronRight,
-        contentDescription = "跳转到 $label",
+        contentDescription = null,
         tint = accentColor.copy(alpha = 0.72f),
         modifier = Modifier.size(18.dp)
       )
@@ -1650,7 +1668,7 @@ fun PageWatermarkLayer(
   if (bitmap != null) {
     Image(
       bitmap = bitmap,
-      contentDescription = "自定义水印背景",
+      contentDescription = null,
       contentScale = ContentScale.Crop,
       alpha = alpha,
       modifier = Modifier.fillMaxSize()
@@ -1681,4 +1699,48 @@ fun PageWatermarkLayer(
       drawPath(path, color = waterColor)
     }
   }
+}
+
+@Composable
+private fun PagedReaderLiveStatus(
+  chapterIndex: Int,
+  chapterTitle: String,
+  settledPageIndexState: androidx.compose.runtime.IntState,
+  settledPageCountState: androidx.compose.runtime.IntState
+) {
+  val settledPageIndex = settledPageIndexState.intValue
+  val settledPageCount = settledPageCountState.intValue
+  var lastAnnouncedChapter by remember { mutableIntStateOf(chapterIndex) }
+  var hasAnnouncedInitialPage by remember { mutableStateOf(false) }
+  var livePageAnnouncement by remember { mutableStateOf("") }
+
+  LaunchedEffect(chapterIndex, chapterTitle) {
+    if (chapterIndex != lastAnnouncedChapter) {
+      lastAnnouncedChapter = chapterIndex
+      livePageAnnouncement = if (chapterTitle.isNotBlank()) {
+        "已切换至 $chapterTitle"
+      } else {
+        "已切换至第 ${chapterIndex + 1} 章"
+      }
+    }
+  }
+
+  LaunchedEffect(chapterIndex, settledPageIndex, settledPageCount) {
+    if (settledPageIndex >= 0 && settledPageCount > 0) {
+      if (!hasAnnouncedInitialPage) {
+        hasAnnouncedInitialPage = true
+      } else {
+        delay(350L)
+        livePageAnnouncement = "第 ${settledPageIndex + 1} 页，共 $settledPageCount 页"
+      }
+    }
+  }
+
+  Box(
+    modifier = Modifier
+      .size(1.dp)
+      .liveStatus(LiveRegionMode.Polite)
+      .semantics { contentDescription = livePageAnnouncement }
+      .testTag("paged_reader_live_status")
+  )
 }

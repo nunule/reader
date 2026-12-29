@@ -53,6 +53,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -412,7 +415,7 @@ fun EditableRangeSlider(
             label = { Text(if (isEditingMax) "输入新的滑动条最大值" else "输入目标数值", fontSize = 12.sp) },
             singleLine = true,
             isError = errorMsg != null,
-            supportingText = errorMsg?.let { msg -> { Text(msg) } },
+            supportingText = errorMsg?.let { msg -> { LiveStatusText(text = msg, mode = LiveRegionMode.Assertive) } },
             keyboardOptions = KeyboardOptions(
               keyboardType = if (isDecimal) KeyboardType.Decimal else KeyboardType.Number,
               imeAction = ImeAction.Done
@@ -423,6 +426,9 @@ fun EditableRangeSlider(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
               .fillMaxWidth()
+              .semantics {
+                errorMsg?.let { error(it) }
+              }
               .testTag(if (isEditingMax) "${testTagPrefix}_max_input" else "${testTagPrefix}_value_input")
           )
 
