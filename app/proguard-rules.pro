@@ -5,17 +5,29 @@
 # For more details, see
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve line numbers for crash stack traces while hiding original source file names.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Enums in com.example.preferences are persisted by .name and restored via valueOf()
+# in SharedPreferences (ReaderPreferences.kt) and portable backups (BackupManager.kt).
+-keep enum com.example.preferences.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+    public static final <fields>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# ViewModels instantiated reflectively by ViewModelProvider / AndroidViewModelFactory.
+-keepclassmembers class com.example.viewmodel.** extends androidx.lifecycle.AndroidViewModel {
+    public <init>(android.app.Application);
+}
+-keepclassmembers class com.example.viewmodel.** extends androidx.lifecycle.ViewModel {
+    public <init>();
+}
+
+# Room database and generated implementation loaded reflectively by Room.databaseBuilder().
+-keep class com.example.data.AppDatabase
+-keep class com.example.data.AppDatabase_Impl {
+    <init>();
+}
+
