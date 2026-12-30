@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-test:
@@ -54,6 +54,7 @@ jobs:
           fi
 
       - name: Ensure debug keystore exists
+        if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
           if [ ! -f debug.keystore ]; then
@@ -69,8 +70,16 @@ jobs:
           fi
 
       - name: Run unit tests and assemble debug APK
+        if: github.event_name == 'pull_request'
         run: |
           ./gradlew testDebugUnitTest assembleDebug --no-daemon \
+            -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2 \
+            -Drobolectric.dependency.repo.id=google-maven-central
+
+      - name: Run unit tests
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          ./gradlew testDebugUnitTest --no-daemon \
             -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2 \
             -Drobolectric.dependency.repo.id=google-maven-central
 
@@ -81,4 +90,149 @@ jobs:
           name: test-debug-unit-test-report
           path: app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Build and verify installable APK
+        id: build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          TEMP_KEYSTORE="${RUNNER_TEMP}/release.keystore"
+          cleanup() {
+            rm -f "$TEMP_KEYSTORE"
+          }
+          trap cleanup EXIT
+
+          SHORT_SHA="${COMMIT_SHA:0:7}"
+          mkdir -p dist
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "Release signing secrets detected. Building signed release APK..."
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$TEMP_KEYSTORE"
+
+            EFFECTIVE_KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            EFFECTIVE_KEY_ALIAS="${KEY_ALIAS:-upload}"
+
+            # app/build.gradle.kts uses keyAlias = "upload" for the release signingConfig.
+            # If the provided keystore uses a different alias, map it to "upload" on the temporary copy.
+            if [ "$EFFECTIVE_KEY_ALIAS" != "upload" ]; then
+              keytool -changealias \
+                -keystore "$TEMP_KEYSTORE" \
+                -storepass "$KEYSTORE_PASSWORD" \
+                -alias "$EFFECTIVE_KEY_ALIAS" \
+                -destalias upload \
+                -keypass "$EFFECTIVE_KEY_PASSWORD"
+            fi
+
+            KEYSTORE_PATH="$TEMP_KEYSTORE" \
+            STORE_PASSWORD="$KEYSTORE_PASSWORD" \
+            KEY_PASSWORD="$EFFECTIVE_KEY_PASSWORD" \
+              ./gradlew assembleRelease --no-daemon
+
+            BUILD_TYPE="release"
+            RAW_APK="app/build/outputs/apk/release/app-release.apk"
+            APK_NAME="reader-main-${SHORT_SHA}-release.apk"
+            SIGNING_NOTE="Signed with the repository's configured release keystore."
+          else
+            echo "Release signing secrets not configured. Falling back to debug-signed installable APK..."
+            if [ ! -f debug.keystore ]; then
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+
+            ./gradlew assembleDebug --no-daemon
+
+            BUILD_TYPE="debug"
+            RAW_APK="app/build/outputs/apk/debug/app-debug.apk"
+            APK_NAME="reader-main-${SHORT_SHA}-debug.apk"
+            SIGNING_NOTE="Signed with an auto-generated debug key (no release signing secrets configured)."
+          fi
+
+          if [ ! -f "$RAW_APK" ]; then
+            echo "Expected APK not found at $RAW_APK" >&2
+            exit 1
+          fi
+
+          APK_PATH="dist/${APK_NAME}"
+          cp "$RAW_APK" "$APK_PATH"
+
+          # Verify the APK is validly signed and installable on Android.
+          APKSIGNER="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/opt/android-sdk}}/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$APKSIGNER" ]; then
+            APKSIGNER="$(command -v apksigner || true)"
+          fi
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_PATH"
+          else
+            echo "Expected apksigner tool was not found; cannot verify APK signature." >&2
+            exit 1
+          fi
+
+          # Generate standard SHA-256 checksum file referencing only the APK filename
+          # so `sha256sum -c <apk_name>.sha256` works cleanly after download.
+          SHA256_NAME="${APK_NAME}.sha256"
+          SHA256_PATH="dist/${SHA256_NAME}"
+          (cd dist && sha256sum "$APK_NAME" > "$SHA256_NAME")
+          APK_SHA256="$(cut -d ' ' -f 1 "$SHA256_PATH")"
+          APK_SIZE_BYTES="$(stat -c%s "$APK_PATH")"
+          APK_SIZE="$(numfmt --to=iec-i --suffix=B --format='%.2f' "$APK_SIZE_BYTES")"
+
+          {
+            echo "build_type=${BUILD_TYPE}"
+            echo "commit_sha=${COMMIT_SHA}"
+            echo "apk_path=${APK_PATH}"
+            echo "apk_name=${APK_NAME}"
+            echo "apk_size=${APK_SIZE}"
+            echo "apk_sha256=${APK_SHA256}"
+            echo "sha256_path=${SHA256_PATH}"
+            echo "sha256_name=${SHA256_NAME}"
+            echo "signing_note=${SIGNING_NOTE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Write build summary
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          BUILD_TYPE: ${{ steps.build.outputs.build_type }}
+          COMMIT_SHA: ${{ steps.build.outputs.commit_sha }}
+          APK_NAME: ${{ steps.build.outputs.apk_name }}
+          APK_SIZE: ${{ steps.build.outputs.apk_size }}
+          APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}
+          SHA256_NAME: ${{ steps.build.outputs.sha256_name }}
+          SIGNING_NOTE: ${{ steps.build.outputs.signing_note }}
+        run: |
+          {
+            echo "### Android Main Branch APK Build"
+            echo ""
+            echo "- **Build type**: \`${BUILD_TYPE}\`"
+            echo "- **Commit**: \`${COMMIT_SHA}\`"
+            echo "- **File**: \`${APK_NAME}\`"
+            echo "- **Size**: \`${APK_SIZE}\`"
+            echo "- **SHA-256**: \`${APK_SHA256}\`"
+            echo "- **Checksum file**: \`${SHA256_NAME}\`"
+            echo "- **Signing**: ${SIGNING_NOTE}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK workflow artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.apk_name }}
+          path: |
+            ${{ steps.build.outputs.apk_path }}
+            ${{ steps.build.outputs.sha256_path }}
+          if-no-files-found: error
           retention-days: 7
